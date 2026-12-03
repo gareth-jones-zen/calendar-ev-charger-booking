@@ -272,14 +272,15 @@ A scheduled run notifies only when something needs you: questions, a sign-in nee
 
 **Quieter just after a wake (2.6.0).** A scheduled run that fails in the first **`settle_minutes`** after the laptop
 wakes or you log on (top level, usually in the base file; a whole number from 0 to 60, **default 5**, 0 turns it
-off), for a reason that passes by itself (the sign-in not ready, the network, Edge not ready, a file held open), isn't
+off), for a reason that passes by itself (the sign-in not ready, the network, Edge not ready, a file held open, or,
+from 2.6.3, Graph throttling: a 429, or a 503 with a `Retry-After`, as every tool runs at once on a wake), isn't
 counted or notified: the log says `settle: held, not notified: ...`, and the run tries again after 15 seconds, then
 every 30 seconds. Only a failure still there after the window counts, with "(also failing since 08:44, just after
 waking)" on its notification. A day is recorded as requested before its form is sent, so a retry never books it
 twice. Edge waits up to 2 minutes for a profile another tool has open, and the state files are replaced with retries
 while another program holds them, then named in the error.
 
-**Graph reads are retried** (a throttle, a 5xx, a dropped connection). **The rename is sent once**: only a throttle (429) or a request that never connected is sent again, because a rename that may have reached Microsoft could send attendees a second update. If Graph answers a rename with a 5xx, times out or drops the connection after sending, the rename may or may not have happened: it isn't resent, that day is a question ("may or may not have worked ... check the entry"), and the other days carry on. The next run re-reads the entry and renames it only if it still needs it, so the question clears itself once the entry is right.
+**Graph reads are retried** (a throttle, a 5xx, a dropped connection; a `Retry-After` waited for up to a minute a try, 2.6.3). **The rename is sent once**: only a throttle (429) or a request that never connected is sent again, because a rename that may have reached Microsoft could send attendees a second update. If Graph answers a rename with a 5xx, times out or drops the connection after sending, the rename may or may not have happened: it isn't resent, that day is a question ("may or may not have worked ... check the entry"), and the other days carry on. The next run re-reads the entry and renames it only if it still needs it, so the question clears itself once the entry is right.
 
 ## Where things are
 

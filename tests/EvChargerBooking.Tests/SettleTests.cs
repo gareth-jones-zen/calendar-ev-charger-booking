@@ -49,14 +49,37 @@ public sealed class SettleTests : IDisposable
         }
     }
 
-    private int Run(DateTime wake)
+    /// <summary>Graph throttling the first few reads (a 429 with a Retry-After), as on a wake when every tool runs at
+    /// once; then an empty calendar.</summary>
+    private sealed class ThrottledGraph(int throttled, Action called) : IGraph
+    {
+        private int left = throttled;
+
+        public JsonObject Get(string url, IReadOnlyDictionary<string, string> headers)
+        {
+            called();
+            if (left-- > 0)
+                throw new M365Graph.GraphRequestException(System.Net.HttpStatusCode.TooManyRequests, "GET", url,
+                    "{\"error\": {\"code\": \"TooManyRequests\", \"message\": \"ApplicationThrottled\"}}", TimeSpan.FromSeconds(10));
+            return new JsonObject { ["value"] = new JsonArray() };
+        }
+
+        public JsonObject Send(string method, string url, JsonObject? body, IReadOnlyDictionary<string, string> headers) =>
+            throw new InvalidOperationException("no writes");
+
+        public void Token()
+        {
+        }
+    }
+
+    private int Run(DateTime wake, IGraph? graph = null)
     {
         var utc = Wake.AddSeconds(40);
         return EvChargerBooking.Cli.Run(["--config", folder.Settings.Path, "run", "--scheduled"], new CliHost
         {
             Out = new StringWriter(),
             Err = new StringWriter(),
-            Graph = (_, _) => new SignedOutGraph(() => calls++),
+            Graph = (_, _) => graph ?? new SignedOutGraph(() => calls++),
             Booker = _ => (_, _) => throw new InvalidOperationException("booked"),
             Notify = (title, lines) => notes.Add(title + ": " + string.Join(" / ", lines)),
             Now = () => new DateTime(2026, 11, 12, 8, 0, 0),
@@ -90,6 +113,19 @@ public sealed class SettleTests : IDisposable
         Assert.Equal(1, Run(Wake.AddMinutes(-20)));
         Assert.Equal(1, calls);
         Assert.DoesNotContain("also failing", Assert.Single(notes), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Graph_throttling_just_after_waking_is_held_and_the_retry_works()
+    {
+        // 2.6.3 (background-tools-lib e359e59): a 429 is throttling, held like the network inside the window.
+        Assert.Equal(0, Run(Wake, new ThrottledGraph(2, () => calls++)));
+        Assert.True(calls > 2);
+        Assert.Empty(notes);
+        var log = File.ReadAllText(Path.Combine(folder.Path, "log_file"));
+        Assert.Contains("settle: held, not notified: run failed 40 s after waking (throttled: ", log, StringComparison.Ordinal);
+        Assert.Contains("settle: run worked on try 3", log, StringComparison.Ordinal);
+        Assert.DoesNotContain("FAILED", log, StringComparison.Ordinal);
     }
 
     [Fact]
