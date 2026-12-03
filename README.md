@@ -132,6 +132,10 @@ again**: `autostart status` says when the task no longer matches. `every_minutes
 at the top level are the old form: still read (each scheduled run logs a line asking to move them), but not together
 with `[schedule]`.
 
+The task lives in Task Scheduler's `\right-hand\<your username>\` folder (2.6.0; one registered earlier keeps working
+in the root until the next `autostart on` moves it), and `autostart on` or `off` changes only a task that runs this
+copy's exe. With `RIGHT_HAND_TASKS=off` set, `autostart` changes nothing (for test machines).
+
 ## Sharing settings with other tools: `base`
 
 Several tools on the same shared library can keep their common settings in one file, named at the top of each
@@ -150,6 +154,7 @@ The loader is background-tools-lib's `PyCompat.BaseSettings`.
 
 ```toml
 base = "base-config.toml"               # optional (1.2.0): settings shared with other tools, below
+settle_minutes = 5                      # optional (2.6.0): quiet retries for this long after a wake or logon (0 to 60, 0 off; usually from the base)
 login_hint = "you@example.com"          # your work sign-in
 tenant = "organizations"                # optional: your tenant id pins sign-in to one organisation
 msal_cache = "..."                      # optional: share another tool's Microsoft sign-in
@@ -261,6 +266,15 @@ With a `[review]` section, the same runs (`run --hook`, not a dry run) also put 
 ## Notifications
 
 A scheduled run notifies only when something needs you: questions, a sign-in needed, or the calendar couldn't be read. **Since 2.1.0 it runs every 15 minutes, so it doesn't repeat itself:** each question is notified once (and again only if it goes away and comes back), a sign-in on the first run that needs one, and any other failure on the third run in a row (not again until a run works). What's been notified is kept beside the state file, as `<state>.notified.json`. If the approval emails can't all be read, the approvals read before the problem are still saved, and the problem is a question. A run that books and renames without trouble is silent; `status` and the log say what it did.
+
+**Quieter just after a wake (2.6.0).** A scheduled run that fails in the first **`settle_minutes`** after the laptop
+wakes or you log on (top level, usually in the base file; a whole number from 0 to 60, **default 5**, 0 turns it
+off), for a reason that passes by itself (the sign-in not ready, the network, Edge not ready, a file held open), isn't
+counted or notified: the log says `settle: held, not notified: ...`, and the run tries again after 15 seconds, then
+every 30 seconds. Only a failure still there after the window counts, with "(also failing since 08:44, just after
+waking)" on its notification. A day is recorded as requested before its form is sent, so a retry never books it
+twice. Edge waits up to 2 minutes for a profile another tool has open, and the state files are replaced with retries
+while another program holds them, then named in the error.
 
 **Graph reads are retried** (a throttle, a 5xx, a dropped connection). **The rename is sent once**: only a throttle (429) or a request that never connected is sent again, because a rename that may have reached Microsoft could send attendees a second update. If Graph answers a rename with a 5xx, times out or drops the connection after sending, the rename may or may not have happened: it isn't resent, that day is a question ("may or may not have worked ... check the entry"), and the other days carry on. The next run re-reads the entry and renames it only if it still needs it, so the question clears itself once the entry is right.
 
