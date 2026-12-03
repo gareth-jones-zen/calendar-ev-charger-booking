@@ -282,6 +282,12 @@ while another program holds them, then named in the error.
 
 **Graph reads are retried** (a throttle, a 5xx, a dropped connection; a `Retry-After` waited for up to a minute a try, 2.6.3). **The rename is sent once**: only a throttle (429) or a request that never connected is sent again, because a rename that may have reached Microsoft could send attendees a second update. If Graph answers a rename with a 5xx, times out or drops the connection after sending, the rename may or may not have happened: it isn't resent, that day is a question ("may or may not have worked ... check the entry"), and the other days carry on. The next run re-reads the entry and renames it only if it still needs it, so the question clears itself once the entry is right.
 
+**At most three Outlook requests are in flight at once across all the tools** (2.6.4, background-tools-lib's cap;
+Exchange allows about four per app per mailbox, and every tool runs at once on a wake): the calendar and mail reads
+and the rename each wait for a slot, held for the call alone; a wait over 5 seconds is logged, and after 2 minutes the
+call goes ahead anyway. Waiting for a slot happens before anything is sent, so it never sends a rename twice. The
+work plan (`workHoursAndLocations`) isn't capped.
+
 ## Where things are
 
 - **State** (`state_file`): each requested day, when it was submitted and the charge point once approved. It's what stops a day being requested twice.
