@@ -63,7 +63,7 @@ public static class Notices
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             var temp = path + ".tmp";
             File.WriteAllText(temp, PyJson.Dump(state, indent: 2, ensureAscii: false), new UTF8Encoding(false));
-            File.Move(temp, path, overwrite: true);
+            WinBackground.AtomicFile.Replace(temp, path, "calendar-ev-charger-booking's notices");
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {

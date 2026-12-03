@@ -237,6 +237,7 @@ public sealed class Settings
                 throw new PyValueError("Invalid statement (at line 1, column 1)");   // tomllib refuses a byte order mark
             // A base file (1.2.0): base = "base-config.toml" shares settings with other tools (PyCompat.BaseSettings).
             var read = BaseSettings.Read(text, path, env, KnownKeys);
+            Settling.Configure(read.Raw, path);   // settle_minutes (2.6.0): the window after a wake or logon
             (raw, env) = (read.Raw, read.Env);
         }
         catch (Exception error) when (error is not PyValueError)
@@ -251,7 +252,7 @@ public sealed class Settings
     [
         "login_hint", "tenant", "msal_cache", "timezone", "time_zone", "state_file", "log_file", "car_file", "edge_profile",
         "screenshots", "keep_screenshots_days", "daily_at", "every_minutes", "hours", "weekdays", "after_run", "booking", "trigger", "form", "approvals",
-        "review", "car",
+        "review", "car", Settling.SettingName,
     ];
 
     /// <summary>parse(raw, path): every check and message as the Python's.</summary>

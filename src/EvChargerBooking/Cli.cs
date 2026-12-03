@@ -34,6 +34,10 @@ public sealed class CliHost
     public Func<string, ITask> Tasks { get; init; } = Autostart.Create;
     public string ProgramDir { get; init; } = AppContext.BaseDirectory;
     public Func<DateTime> Now { get; init; } = () => DateTime.Now;
+
+    /// <summary>A scheduled run's settling (2.6.0): its Settling, Window and Delay are used; the wakes come from
+    /// <see cref="Runner.SettleSource"/>, else the machine's, when it gives none.</summary>
+    public SettleOptions? Settle { get; init; }
 }
 
 /// <summary>calendar-ev-charger-booking: book an office EV charging slot when your calendar asks for one. The same commands, options,
@@ -214,18 +218,27 @@ public static class Cli
             // A dry run can't write: the calendar door refuses, and the form is never opened (or submitted).
             var door = args.DryRun ? WriteDoor.Refusing() : WriteDoor.Live(graph);
             var booker = args.DryRun ? (s, d) => throw new WriteRefusedException("a booking in a dry run") : host.Booker(new SubmitDoor(SubmitMode.Live));
-            report = Runner.LockedRun(settings, new Outlook(settings, graph, door), booker, log, args.DryRun, args.Hook,
+            Report Once() => Runner.LockedRun(settings, new Outlook(settings, graph, door), booker, log, args.DryRun, args.Hook,
                 args.Command == "approvals", null, host.Now, host.HookRunner);
+            // A scheduled run just after a wake or logon (2.6.0): a transient failure (the sign-in, the network, Edge, a
+            // file lock) is retried quietly, after 15 s then every 30 s, and counted and notified only if it outlasts
+            // settle_minutes. A day is recorded as requested before its form is sent, so a retry never books it twice.
+            report = args.Scheduled && !args.DryRun
+                ? WinBackground.Settle.Run(Once, log, new SettleOptions
+                {
+                    What = "run", Settling = host.Settle?.Settling ?? Runner.SettleSource, Window = host.Settle?.Window, Delay = host.Settle?.Delay,
+                })
+                : Once();
         }
         catch (Exception error)
         {
-            log($"FAILED: {PyStr.Head(error.Message, 300)}");
+            log($"FAILED: {PyStr.Head(error.Message, 300)}{Runner.Origin(error)}{WinBackground.Settle.Note(error)}");
             if (args.Scheduled && !args.DryRun && Notices.Failed(settings, error is M365Graph.SignInNeededException))
             {
                 var title = error is M365Graph.SignInNeededException ? "calendar-ev-charger-booking needs a sign-in"
                     : error is CalendarError ? "EV booking: couldn't read your calendar"
                     : $"EV booking failed {Notices.FailuresBeforeNotice} times in a row";
-                host.Notify(title, [PyStr.Head(error.Message, 200)]);
+                host.Notify(title, [PyStr.Head(error.Message, 200) + WinBackground.Settle.Note(error)]);
             }
             if (error is M365Graph.SignInNeededException or CalendarError or TimeoutException)
             {

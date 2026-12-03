@@ -39,19 +39,9 @@ public static class State
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
         var temp = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path))!, $"{Path.GetFileName(path)}.{Environment.ProcessId}.tmp");
         PyStr.WriteText(temp, PyJson.Dump(state, indent: 2, ensureAscii: true, sortKeys: true));
-        // As Python 0.1.1: the swap is retried (5 tries, about 2 seconds) when a scanner holds the new file for a moment.
-        for (var attempt = 1; ; attempt++)
-        {
-            try
-            {
-                File.Move(temp, path, overwrite: true);
-                return;
-            }
-            catch (Exception error) when (error is UnauthorizedAccessException or IOException && attempt < 5)
-            {
-                Thread.Sleep(200 * attempt);
-            }
-        }
+        // The swap is retried (10 tries, about 5.5 seconds) when a scanner holds the file for a moment, then named
+        // (2.6.0: WinBackground's AtomicFile; Python 0.1.1 tried 5 times over about 2 seconds).
+        WinBackground.AtomicFile.Replace(temp, path, "calendar-ev-charger-booking's record of requested days");
     }
 
     /// <summary>The bytes Save would write.</summary>

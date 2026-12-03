@@ -48,6 +48,19 @@ public sealed class Report
 /// </summary>
 public static class Runner
 {
+    /// <summary>Where a scheduled run learns of the last wake or logon: the machine's when null. Tests set their own,
+    /// so nothing depends on when the test machine woke.</summary>
+    public static Settling? SettleSource { get; set; }
+
+    /// <summary>The words FailureText adds to a failure's log line: " (in EvChargerBooking.State.Save)" for an access
+    /// denied or sharing error that names no file; "" otherwise.</summary>
+    internal static string Origin(Exception error)
+    {
+        var plain = $"{error.GetType().Name}: {error.Message}";
+        var line = FailureText.Line(error);
+        return line.Length > plain.Length && line.StartsWith(plain, StringComparison.Ordinal) ? line[plain.Length..] : "";
+    }
+
     public static string Summary(int booked, int failed, int questions) => $"{booked} booked, {failed} failed, {questions} question(s)";
 
     public static string Summary(Report report) => Summary(report.Booked.Count, report.Failed.Count, report.Questions.Count);
