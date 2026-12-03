@@ -136,6 +136,9 @@ The task lives in Task Scheduler's `\right-hand\<your username>\` folder (2.6.0;
 in the root until the next `autostart on` moves it), and `autostart on` or `off` changes only a task that runs this
 copy's exe. With `RIGHT_HAND_TASKS=off` set, `autostart` changes nothing (for test machines).
 
+When Task Scheduler refuses a change, or the task belongs to another copy, `autostart` prints the reason on one line
+(with "Run `autostart on` again in a minute." where retrying may help) and exits 1 (2.6.2).
+
 ## Sharing settings with other tools: `base`
 
 Several tools on the same shared library can keep their common settings in one file, named at the top of each

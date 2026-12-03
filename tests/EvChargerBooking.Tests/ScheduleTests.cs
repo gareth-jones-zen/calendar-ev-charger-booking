@@ -111,4 +111,42 @@ public sealed class ScheduleTests : IDisposable
         Assert.Contains("settings changed since this task was registered: run `calendar-ev-charger-booking autostart on`",
             Autostart("[schedule]\nevery_minutes = 30\nhours = \"00:00-23:59\"\n", task, "status").Out);
     }
+
+    /// <summary>A task Task Scheduler won't change: Enable refused (worth a retry), Disable another copy's.</summary>
+    private sealed class RefusingTask : ITask
+    {
+        public string Name => EvChargerBooking.Autostart.TaskName;
+        public string Enable(string exe, IReadOnlyList<string> args, string? workingDir) => Enable(exe, args, workingDir, TaskSchedule.Watcher);
+        public string Enable(string exe, IReadOnlyList<string> args, string? workingDir, TaskSchedule schedule) =>
+            throw new TaskChangeException("Task Scheduler refused the change: access is denied", retry: true);
+        public bool Disable() => throw new TaskOwnedElsewhereException(Name, @"\right-hand\alex\", @"C:\other\calendar-ev-charger-booking.exe",
+            @"'calendar-ev-charger-booking' runs another copy's exe (C:\other\calendar-ev-charger-booking.exe): turn it off there");
+        public bool Stop() => true;
+        public IReadOnlyDictionary<string, string>? Status() => null;
+    }
+
+    [Fact]
+    public void A_refused_task_change_is_one_line_and_exit_1()
+    {
+        var path = Path.Combine(dir, "ev.toml");
+        File.WriteAllText(path, Head);
+        (int, string, string) Run(string action)
+        {
+            var (output, errors) = (new StringWriter(), new StringWriter());
+            var code = Cli.Run(["--config", path, "autostart", action], new CliHost { Out = output, Err = errors, Tasks = _ => new RefusingTask(), Env = _ => null });
+            return (code, output.ToString(), errors.ToString());
+        }
+
+        var (code, output, errors) = Run("on");
+        Assert.Equal(1, code);
+        Assert.Equal("", output);
+        Assert.Equal("Task Scheduler refused the change: access is denied. Run `autostart on` again in a minute." + Environment.NewLine, errors);
+
+        (code, output, errors) = Run("off");
+        Assert.Equal(1, code);
+        Assert.Equal("", output);
+        Assert.Single(errors.Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries));
+        Assert.DoesNotContain("again in a minute", errors);
+        Assert.DoesNotContain("Exception", errors);
+    }
 }
