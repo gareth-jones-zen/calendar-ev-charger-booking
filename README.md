@@ -337,4 +337,6 @@ dotnet publish src/EvChargerBooking.Background -c Release -r win-x64 -o out
 ```
 
 The tests need no network: the calendar and mail are fakes, and the form tests fill a local stand-in in a headless
-Edge. A tag `v*` builds and publishes a release.
+Edge. Everything they write (the mock form's Edge profile included) goes under one run folder from background-tools-lib's
+shared `TestTemp`, `%TEMP%\tool-tests\EvChargerBooking.Tests\<run>\`, removed when the run ends. A tag `v*` builds and
+publishes a release.
