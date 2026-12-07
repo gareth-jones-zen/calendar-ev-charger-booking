@@ -5,20 +5,9 @@ namespace EvChargerBooking.Tests;
 /// <summary>[schedule]: the library's shared scheduling settings, with the old top-level keys still read.</summary>
 public sealed class ScheduleTests : IDisposable
 {
-    private readonly string dir = Path.Combine(Path.GetTempPath(), "ev-schedule-" + Guid.NewGuid().ToString("N"));
+    private readonly string dir = TestTemp.NewFolder("schedule");
 
-    public ScheduleTests() => Directory.CreateDirectory(dir);
-
-    public void Dispose()
-    {
-        try
-        {
-            Directory.Delete(dir, true);
-        }
-        catch (IOException)
-        {
-        }
-    }
+    public void Dispose() => TestTemp.Delete(dir);
 
     private string Head => $"state_file = \"{dir.Replace('\\', '/')}/state.json\"\nlog_file = \"{dir.Replace('\\', '/')}/ev.log\"\n";
 

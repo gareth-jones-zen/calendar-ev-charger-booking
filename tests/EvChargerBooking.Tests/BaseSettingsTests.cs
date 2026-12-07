@@ -5,11 +5,10 @@ namespace EvChargerBooking.Tests;
 /// <summary>1.2.0: a base settings file, time_zone, and the car's details in [car].</summary>
 public sealed class BaseSettingsTests : IDisposable
 {
-    private readonly string dir = Path.Combine(Path.GetTempPath(), "ev-base-" + Guid.NewGuid().ToString("N"));
+    private readonly string dir = TestTemp.NewFolder("base");
 
     public BaseSettingsTests()
     {
-        Directory.CreateDirectory(dir);
         File.WriteAllText(Path.Combine(dir, "base-config.toml"), """
             login_hint = "me@example.com"
             tenant = "contoso"
@@ -27,16 +26,7 @@ public sealed class BaseSettingsTests : IDisposable
             """);
     }
 
-    public void Dispose()
-    {
-        try
-        {
-            Directory.Delete(dir, true);
-        }
-        catch (IOException)
-        {
-        }
-    }
+    public void Dispose() => TestTemp.Delete(dir);
 
     private Settings Parse(string text) => Settings.Parse(text, Path.Combine(dir, "calendar-ev-charger-booking.toml"), _ => null);
 

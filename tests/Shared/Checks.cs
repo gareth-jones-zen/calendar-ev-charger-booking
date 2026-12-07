@@ -64,8 +64,7 @@ public static class Checks
                 differences.Add(Detail ? $"{what}: expected {ScenarioRunner.Canonical(expected)} got {ScenarioRunner.Canonical(actual)}" : what);
         }
 
-        var folder = Path.Combine(Path.GetTempPath(), "ev-misc-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(folder);
+        var folder = TestTemp.NewFolder("misc");
         try
         {
             var path = Path.Combine(folder, "x.toml");
@@ -218,7 +217,7 @@ public static class Checks
         }
         finally
         {
-            Directory.Delete(folder, true);
+            TestTemp.Delete(folder);
         }
         return (compared, differences);
     }
@@ -249,7 +248,8 @@ public static class Checks
     {
         var differences = new List<string>();
         var compared = 0;
-        var appData = Path.Combine(Path.GetTempPath(), "ev-cli-" + Guid.NewGuid().ToString("N"));
+        // A folder that doesn't exist (no settings file in it), inside the run's folder.
+        var appData = Path.Combine(TestTemp.RunFolder, "cli-" + Guid.NewGuid().ToString("N"));
         string? Env(string name) => name == "APPDATA" ? appData : name == Settings.EnvConfig ? null : Settings.Environment(name);
         foreach (var item in golden["cli"]!.AsArray())
         {

@@ -3,20 +3,9 @@ namespace EvChargerBooking.Tests;
 /// <summary>2.1.0: runs every 15 minutes in working hours, each question notified once, failures on the third.</summary>
 public sealed class FrequentRunTests : IDisposable
 {
-    private readonly string dir = Path.Combine(Path.GetTempPath(), "ev-frequent-" + Guid.NewGuid().ToString("N"));
+    private readonly string dir = TestTemp.NewFolder("frequent");
 
-    public FrequentRunTests() => Directory.CreateDirectory(dir);
-
-    public void Dispose()
-    {
-        try
-        {
-            Directory.Delete(dir, true);
-        }
-        catch (IOException)
-        {
-        }
-    }
+    public void Dispose() => TestTemp.Delete(dir);
 
     private Settings Parse(string text = "") =>
         Settings.Parse($"state_file = \"{dir.Replace('\\', '/')}/state.json\"\n" + text, Path.Combine(dir, "ev.toml"), _ => null);

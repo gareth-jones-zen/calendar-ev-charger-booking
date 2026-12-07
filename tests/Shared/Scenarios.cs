@@ -168,8 +168,7 @@ public static class ScenarioRunner
 
     public static JsonObject Run(JsonObject scenario, Func<Settings, (IOutlook Outlook, JsonArray Calls, JsonArray Renamed)>? outlookFactory = null)
     {
-        var folder = Path.Combine(Path.GetTempPath(), "ev-parity-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(folder);
+        var folder = TestTemp.NewFolder("parity");
         try
         {
             var settings = Configure(scenario, folder);
@@ -219,13 +218,7 @@ public static class ScenarioRunner
         }
         finally
         {
-            try
-            {
-                Directory.Delete(folder, true);
-            }
-            catch (IOException)
-            {
-            }
+            TestTemp.Delete(folder);
         }
     }
 

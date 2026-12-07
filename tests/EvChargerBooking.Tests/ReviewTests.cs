@@ -102,17 +102,17 @@ public sealed class ReviewTests : IDisposable
     [Fact]
     public void Review_settings_are_read_with_paths_like_the_others()
     {
-        var settings = new Folder("""
+        using var reviewFolder = new Folder("""
 
             [review]
             file = "queue/pending.json"
             source = "ev"
-            """).Settings;
+            """);
+        var settings = reviewFolder.Settings;
         Assert.Equal(PyPath.Resolve(Path.Combine(Path.GetDirectoryName(settings.Path)!, "queue", "pending.json")), settings.Review!.File);
         Assert.Equal("ev", settings.Review.Source);
         Assert.Null(settings.Review.Lock);
         Assert.Equal("queue-pending", settings.Review.Open().LockName);
-        Directory.Delete(Path.GetDirectoryName(settings.Path)!, true);
     }
 
     [Theory]

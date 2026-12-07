@@ -14,6 +14,8 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="..\Shared\*.cs" Link="Shared\%(Filename)%(Extension)" />
+    <!-- The tools' shared test temp space: every folder and file the tests make is under one run folder, removed at the end. -->
+    <Compile Include="$(BackgroundToolsLib)tests\Shared\TestTemp.cs" Link="TestTemp.cs" />
     <None Include="..\parity\golden\*.json" Link="golden\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <!-- What the Python after_run hook queued for the same reports (synthetic): [review] must queue the same. -->
     <None Include="Golden\*.json" CopyToOutputDirectory="PreserveNewest" />

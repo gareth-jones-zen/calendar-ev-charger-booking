@@ -10,8 +10,7 @@ public sealed class Folder : IDisposable
 {
     public Folder(string extra = "")
     {
-        Path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "ev-test-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(Path);
+        Path = TestTemp.NewFolder("ev");   // short: the mock form's Edge profile goes inside it
         // Every file the tool writes is in the folder, whichever way the settings are loaded.
         var files = string.Concat(new[] { "state_file", "log_file", "car_file", "edge_profile", "screenshots" }
             .Select(key => $"{key} = '{System.IO.Path.Combine(Path, key)}'\n"));
@@ -34,15 +33,12 @@ public sealed class Folder : IDisposable
     public List<string> Lines { get; } = [];
     public void Log(string text) => Lines.Add(text);
 
+    /// <summary>Edge can still be writing to its profile in here for a moment after it exits, so a few seconds of
+    /// tries; anything still held is left for the end of the run.</summary>
     public void Dispose()
     {
-        try
-        {
-            Directory.Delete(Path, true);
-        }
-        catch (IOException)
-        {
-        }
+        for (var i = 0; i < 20 && !TestTemp.Delete(Path) && !TestTemp.Keep; i++)
+            Thread.Sleep(250);
     }
 }
 
