@@ -49,8 +49,10 @@ public static class State
 
     /// <summary>record_submission(): mark a day as requested, before its request is submitted: the day's start, and when
     /// (to the second, local time). Returns the day's entry as it was (null if it had none), for UndoSubmission. If this
-    /// throws, don't submit.</summary>
-    public static JsonNode? RecordSubmission(string path, DateOnly day, string start, DateTime now)
+    /// throws, don't submit.
+    /// <para>startFrom (2.7.0): why the start is what it is ("from the Travel block ending 11:00"), recorded as
+    /// "start_from" for status; only for a start from a travel block, so a fixed start's record is as it was.</para></summary>
+    public static JsonNode? RecordSubmission(string path, DateOnly day, string start, DateTime now, string? startFrom = null)
     {
         var state = Load(path);
         var key = PyTime.Iso(day);
@@ -58,6 +60,10 @@ public static class State
         if (state[key] is not JsonObject entry)
             state[key] = entry = [];
         entry["start"] = start;
+        if (startFrom is not null)
+            entry["start_from"] = startFrom;
+        else
+            entry.Remove("start_from");
         entry["submitted"] = PyTime.Iso(now, "seconds");
         Save(path, state);
         return before;

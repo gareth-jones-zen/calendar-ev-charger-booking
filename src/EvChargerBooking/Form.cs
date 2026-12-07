@@ -74,13 +74,21 @@ public static class Form
 
     /// <summary>start_time(config, details): the settings' start time, else the car file's, else 08:00. A car file's
     /// start_time that isn't text is used as Python prints it.</summary>
-    public static string StartTime(Settings settings, JsonObject? details = null)
+    public static string StartTime(Settings settings, JsonObject? details = null) => FixedStart(settings, details)?.Time ?? "08:00";
+
+    /// <summary>2.7.0: the fixed start, used exactly: [booking] start_time, else the car's start_time; null when neither
+    /// is set, and the slot starts when the day's first travel block ends.</summary>
+    public static SlotStart? FixedStart(Settings settings, JsonObject? details = null)
     {
         if (settings.StartTime.Length > 0)
-            return settings.StartTime;
+            return new SlotStart(settings.StartTime, "from settings", false);
         var fromCar = details?["start_time"];
-        return Py.Truthy(fromCar) ? Py.Str(fromCar) : "08:00";
+        return Py.Truthy(fromCar) ? new SlotStart(Py.Str(fromCar), "from the car's details", false) : null;
     }
+
+    /// <summary>The form's start question: the choice field whose value is {start}; null if there's none.</summary>
+    public static int? StartQuestion(Settings settings) =>
+        settings.Form.Fields.FirstOrDefault(f => f.Type == "choice" && f.Value.Contains("{start}", StringComparison.Ordinal))?.Question;
 
     /// <summary>values(): (question, type, text) for each field to fill; a field whose text comes out empty (or only
     /// spaces) is skipped.</summary>
@@ -112,9 +120,12 @@ public static class Form
     }
 
     /// <summary>book(): fill the form for a day, screenshot it, and submit it if asked (through the door). Returns what
-    /// happened, starting "Submitted" on success. Throws FormError if the form couldn't be filled.</summary>
+    /// happened, starting "Submitted" on success. Throws FormError if the form couldn't be filled.
+    /// <para>roundUp (2.7.0, a start from a travel block's end): the start question's options are read from the page,
+    /// and the first at or after the start is chosen; none at or after it is a FormError, before anything is submitted.
+    /// Otherwise the start must be one of the options exactly, as before.</para></summary>
     public static string Book(Settings settings, DateOnly day, SubmitDoor door, bool submit = false, bool headless = false,
-        string? start = null, FormOptions? options = null)
+        string? start = null, FormOptions? options = null, bool roundUp = false)
     {
         options ??= new FormOptions();
         if (settings.Form.Url.Length == 0)
@@ -122,6 +133,7 @@ public static class Form
         var details = Car(settings);
         start ??= StartTime(settings, details);
         var fields = Values(settings, day, start, details);
+        var startQuestion = StartQuestion(settings);
         Directory.CreateDirectory(settings.Screenshots);
         using var profile = TakeProfile(settings.EdgeProfile, options.ProfileWait ?? ProfileWait);
         return FormPage.Run(settings.EdgeProfile, headless, options, async page =>
@@ -162,7 +174,20 @@ public static class Form
                         await page.ClickAsync(dropdown).ConfigureAwait(false);
                         await page.WaitAsync(800).ConfigureAwait(false);
                     }
-                    await page.ClickRoleAsync("option", text, exact: true, options.ActionTimeout).ConfigureAwait(false);
+                    var option = text;
+                    if (roundUp && number == startQuestion && Planner.Minutes(text) is not null)
+                    {
+                        // The form's own times (2.7.0): the first at or after the travel block's end.
+                        var times = (await page.OptionNamesAsync(options.ActionTimeout).ConfigureAwait(false))
+                            .Where(o => Planner.Minutes(o) is not null).ToList();
+                        if (times.Count > 0)
+                        {
+                            option = Planner.RoundUp(text, times)
+                                     ?? throw new FormError($"The form has no start time at or after {text} (its last is {Planner.LastChoice(times)}); not submitted.");
+                            start = option;
+                        }
+                    }
+                    await page.ClickRoleAsync("option", option, exact: true, options.ActionTimeout).ConfigureAwait(false);
                 }
                 else
                 {

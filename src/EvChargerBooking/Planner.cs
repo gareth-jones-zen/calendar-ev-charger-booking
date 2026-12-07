@@ -5,8 +5,18 @@ using PyCompat;
 
 namespace EvChargerBooking;
 
-/// <summary>One day's decision: book, ask or log, and the text that goes with it.</summary>
-public sealed record Decision(DateOnly Day, string Action, string Text);
+/// <summary>One day's decision: book, ask or log, the text that goes with it, and for a booking the start it asks
+/// for.</summary>
+public sealed record Decision(DateOnly Day, string Action, string Text, SlotStart? Start = null);
+
+/// <summary>The start a booking asks for, and why: a fixed one ([booking] start_time, or the car's start_time) used
+/// exactly; or one from the end of the day's first travel block (2.7.0), which the form rounds up to its next start
+/// time if it isn't one of them.</summary>
+public sealed record SlotStart(string Time, string Why, bool FromBlock);
+
+/// <summary>The day's first travel block: when it ends ("HH:MM", local), or why it gives no start (a clause such as
+/// "is all day").</summary>
+public sealed record FirstBlock(string? End, string? Problem);
 
 /// <summary>A reply about a request: its day, start time, charge point, outcome and when it arrived.</summary>
 public sealed record Reply(DateOnly Date, string Start, string? Point, string Outcome, string Received);
@@ -77,8 +87,113 @@ public static partial class Planner
     /// <summary>"Mon 16 Nov".</summary>
     public static string Label(DateOnly day) => PyTime.Strftime(day, "%a %d %b");
 
+    // ---- the start (2.7.0) ------------------------------------------------------------------------------------
+
+    /// <summary>Each day's first travel block (the earliest-starting entry matching [trigger] entry, in local time),
+    /// and when it ends. Graph is asked for the settings' time zone, but a time given in another zone (UTC, say) is
+    /// converted, summer time included.</summary>
+    public static Dictionary<DateOnly, FirstBlock> FirstBlocks(Settings settings, IEnumerable<JsonObject> events)
+    {
+        var first = new Dictionary<DateOnly, (DateTime Start, JsonObject Event)>();
+        foreach (var e in events)
+        {
+            if (!IsEntry(settings, Subject(e)) || LocalTime(e["start"], settings.Timezone) is not { } start)
+                continue;
+            var day = DateOnly.FromDateTime(start);
+            if (!first.TryGetValue(day, out var seen) || start < seen.Start)
+                first[day] = (start, e);
+        }
+        return first.ToDictionary(kv => kv.Key, kv => BlockEnd(settings, kv.Value.Event, kv.Key));
+    }
+
+    private static FirstBlock BlockEnd(Settings settings, JsonObject block, DateOnly day)
+    {
+        if (block["isAllDay"] is JsonValue all && all.TryGetValue<bool>(out var isAllDay) && isAllDay)
+            return new FirstBlock(null, "is all day");
+        if (LocalTime(block["end"], settings.Timezone) is not { } end)
+            return new FirstBlock(null, "has no end time that can be read");
+        if (end.Second > 0 || end.Millisecond > 0)
+            end = end.AddMinutes(1);   // a part minute counts as the next one, so the slot never starts before it ends
+        if (DateOnly.FromDateTime(end) != day)
+            return new FirstBlock(null, "ends on another day");
+        return new FirstBlock(end.ToString("HH:mm", CultureInfo.InvariantCulture), null);
+    }
+
+    /// <summary>A Graph dateTimeTimeZone ({"dateTime": "2026-07-14T10:00:00.0000000", "timeZone": "UTC"}) in the given
+    /// Windows time zone; null if it can't be read. No timeZone means the zone Graph was asked for.</summary>
+    public static DateTime? LocalTime(JsonNode? node, string zone)
+    {
+        if (node is not JsonObject o || o["dateTime"] is not JsonValue v || !v.TryGetValue<string>(out var text)
+            || !DateTime.TryParseExact(text, ["yyyy-MM-dd'T'HH:mm:ss.FFFFFFF", "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd'T'HH:mm"],
+                CultureInfo.InvariantCulture, DateTimeStyles.None, out var time))
+            return null;
+        var from = o["timeZone"] is JsonValue z && z.TryGetValue<string>(out var name) && name.Length > 0 ? name : zone;
+        if (string.Equals(from, zone, StringComparison.OrdinalIgnoreCase))
+            return time;
+        try
+        {
+            return TimeZoneInfo.ConvertTime(DateTime.SpecifyKind(time, DateTimeKind.Unspecified), Zone(from), Zone(zone));
+        }
+        catch (Exception error) when (error is TimeZoneNotFoundException or InvalidTimeZoneException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    private static TimeZoneInfo Zone(string name) =>
+        name is "UTC" or "Etc/UTC" or "tzone://Microsoft/Utc" ? TimeZoneInfo.Utc : TimeZoneInfo.FindSystemTimeZoneById(name);
+
+    /// <summary>"08:00" or "8:00" as minutes from midnight; null for anything else.</summary>
+    public static int? Minutes(string text)
+    {
+        var m = ClockTime().Match(text);
+        return m.Success ? int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture) * 60 + int.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture) : null;
+    }
+
+    [GeneratedRegex(@"\A\s*([01]?[0-9]|2[0-3]):([0-5][0-9])\s*\z", RegexOptions.CultureInvariant)]
+    private static partial Regex ClockTime();
+
+    /// <summary>The first of the form's start times at or after a time (the earliest, whatever their order); null if
+    /// none is. Choices that aren't times are ignored.</summary>
+    public static string? RoundUp(string time, IEnumerable<string> choices)
+    {
+        var want = Minutes(time);
+        return want is null ? null : choices
+            .Select(c => (Text: c, At: Minutes(c)))
+            .Where(c => c.At >= want)
+            .OrderBy(c => c.At)
+            .Select(c => c.Text)
+            .FirstOrDefault();
+    }
+
+    /// <summary>The latest of the form's start times, for the messages.</summary>
+    public static string? LastChoice(IEnumerable<string> choices) =>
+        choices.Where(c => Minutes(c) is not null).OrderByDescending(c => Minutes(c)).FirstOrDefault();
+
+    /// <summary>The start for a day: the fixed one when there is one; otherwise the end of the day's first travel
+    /// block, rounded up to [form] start_choices when they're given. A problem (a clause: "the day's first Travel
+    /// block is all day") when there's no start to use, so the day isn't booked.</summary>
+    public static (SlotStart? Start, string? Problem) StartFor(Settings settings, SlotStart? fixedStart, FirstBlock? block)
+    {
+        if (fixedStart is not null)
+            return (fixedStart, null);
+        var first = $"the day's first {settings.Label}";
+        if (block is null)
+            return (null, $"there's no {settings.Label} to start the slot from");
+        if (block.End is not { } end)
+            return (null, $"{first} {block.Problem}, so there's no time to start the slot from");
+        var why = $"from the {settings.Label} ending {end}";
+        var choices = settings.Form.StartChoices;
+        if (choices.Count == 0)
+            return (new SlotStart(end, why, true), null);
+        var chosen = RoundUp(end, choices);
+        if (chosen is null)
+            return (null, $"{first} ends at {end}, after the form's last start time ({LastChoice(choices)})");
+        return (new SlotStart(chosen, Minutes(chosen) == Minutes(end) ? why : $"{why}, rounded up to the form's next start time", true), null);
+    }
+
     public static List<Decision> Decide(Settings settings, DateOnly today, IReadOnlyDictionary<DateOnly, HashSet<string>> plan,
-        IReadOnlyDictionary<DateOnly, bool> entries, JsonObject state)
+        IReadOnlyDictionary<DateOnly, bool> entries, JsonObject state, Func<DateOnly, (SlotStart? Start, string? Problem)>? startFor = null)
     {
         var (start, end) = Window(settings, today);
         var decisions = new List<Decision>();
@@ -92,7 +207,16 @@ public static partial class Planner
             var wants = entries.GetValueOrDefault(day);
             var requested = state.ContainsKey(PyTime.Iso(day));
             if (office && wants && !requested)
-                decisions.Add(new Decision(day, "book", $"would book {Label(day)}"));
+            {
+                var (slot, problem) = startFor?.Invoke(day) ?? (null, null);
+                if (problem is not null)
+                    decisions.Add(new Decision(day, "ask", $"{Label(day)}: {settings.Label} says EV but {problem}: not booked "
+                                                           + "(book it by hand with --start)."));
+                else
+                    // A fixed start is the same every day, so the dry run says it once (Runner.StartRule), not per day.
+                    decisions.Add(new Decision(day, "book",
+                        slot is { FromBlock: true } ? $"would book {Label(day)} at {slot.Time} ({slot.Why})" : $"would book {Label(day)}", slot));
+            }
             else if (wants && !office && !requested)
             {
                 var where = string.Join(", ", (kinds ?? ["nothing set"]).Order(PyStr.Order));

@@ -128,7 +128,11 @@ public sealed class Outlook : IOutlook
         reads = graph as ReadOnlyGraph ?? new ReadOnlyGraph(graph);
         this.door = door;
         Headers = HeadersFor(settings.Timezone);
+        ends = settings.StartTime.Length == 0;
     }
+
+    /// <summary>Whether entries' ends are read: only when [booking] start_time doesn't fix the start.</summary>
+    private readonly bool ends;
 
     public IReadOnlyDictionary<string, string> Headers { get; }
 
@@ -138,12 +142,14 @@ public sealed class Outlook : IOutlook
     public static string WorkPlanUrl(DateOnly start, DateOnly end) =>
         $"{GraphBase}/me/settings/workHoursAndLocations/occurrencesView(startDateTime='{PyTime.Iso(start)}T00:00:00Z',endDateTime='{PyTime.Iso(end)}T00:00:00Z')";
 
-    public static string EventsUrl(DateOnly start, DateOnly end) =>
+    /// <summary>The calendar for [start, end). With ends (2.7.0: no fixed start, so the slot starts when the first travel
+    /// block ends) each entry's end and isAllDay come too; without, the URL is the one it always was.</summary>
+    public static string EventsUrl(DateOnly start, DateOnly end, bool ends = false) =>
         $"{GraphBase}/me/calendarView?" + UrlEncode(
         [
             ("startDateTime", $"{PyTime.Iso(start)}T00:00:00"),
             ("endDateTime", $"{PyTime.Iso(end)}T00:00:00"),
-            ("$select", "id,subject,start,location"),
+            ("$select", ends ? "id,subject,start,end,isAllDay,location" : "id,subject,start,location"),
             ("$top", "500"),
         ]);
 
@@ -185,7 +191,7 @@ public sealed class Outlook : IOutlook
 
     public List<JsonObject> WorkPlan(DateOnly start, DateOnly end) => Pages(WorkPlanUrl(start, end));
 
-    public List<JsonObject> Events(DateOnly start, DateOnly end) => Pages(EventsUrl(start, end));
+    public List<JsonObject> Events(DateOnly start, DateOnly end) => Pages(EventsUrl(start, end, ends));
 
     public List<JsonObject> MessagesFrom(string sender, DateOnly since) => Pages(MessagesUrl(sender, since));
 

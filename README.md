@@ -6,7 +6,7 @@ It's for workplaces where charging slots are requested through a **Microsoft For
 
 1. **Looks ahead** (14 days by default) for calendar entries that ask for a slot. The usual habit is a "Travel" block on each office day, with "EV" in it when you want the charger: `Travel; EV`.
 2. **Checks Outlook's "My work plan"** says you're in the office that day (optional).
-3. **Submits the form** for each such day, once, at your usual start time.
+3. **Submits the form** for each such day, once, starting when that day's first travel block ends (or at a fixed time you set).
 4. **Reads the approval emails** and renames that morning's entry with the charge point you were given: `Travel; EV – Charger 1 (Rear), 08:00–12:00`, with the charger as the location.
 5. **Asks you** about anything it can't decide (below), with a Windows notification.
 
@@ -25,9 +25,36 @@ For each day from tomorrow (weekdays only by default):
 
 With `work_plan = ""` the work plan isn't read, and every day whose entry asks is booked.
 
-**It also asks you when:** a booking fails; a request is declined; the next working day's request still isn't approved; or Microsoft didn't confirm a rename (below, under Notifications).
+**It also asks you when:** a booking fails; a request is declined; the next working day's request still isn't approved; the day's travel block gives no start it can use (below); or Microsoft didn't confirm a rename (below, under Notifications).
 
 **A submission is a request, not a booking.** Someone approves it, and the approval email is what puts the charge point in your calendar.
+
+## The start time
+
+**The slot starts when the day's first travel block ends** (2.7.0): a block from 07:00 to 08:00 asks for 08:00; one from
+11:00 to 12:00 asks for 12:00.
+
+- **The first block** is the earliest-starting entry that day matching `[trigger] entry`, whether or not it's the one
+  that says "EV": as before, "EV" in any of the day's travel blocks asks for a slot, and the first block says when.
+- **Times are your local time** (`timezone`), summer time included: the calendar is read in that zone, and a time
+  Microsoft gives in another (UTC, say) is converted.
+- **Rounded up to the form's start times.** If the block's end isn't one of the start question's choices, the first
+  choice after it is asked for (07:45 becomes 08:00 when the times are every half hour). The choices come from
+  `[form] start_choices` if you list them, so a run knows the start before it opens the form; and the form's own list
+  is read when it's filled in, so a change there is still followed.
+- **Not booked, and asked about instead, when** the first block ends after the form's last start time, is all day,
+  ends on another day, or has no end time that can be read. Book such a day by hand with `book <date> --submit
+  --start 09:00`.
+- **A fixed start overrides all of this:** `[booking] start_time = "08:00"` asks for 08:00 every day, exactly as
+  given (it must be one of the form's choices), and the calendar is read without the entries' end times, as before
+  2.7.0. A `start_time` in the car's details does the same when the settings don't set one.
+
+`run --dry-run` starts with how the start is chosen (`Start: 08:00 every day (from settings).`) and says each day's
+start from a block: `would book Mon 14 Dec at 12:00 (from the Travel block ending 12:00)`. `status` shows where each
+request's start came from and, last, how new ones are chosen. `book <date>` without `--start` uses the fixed start or,
+without one, that day's first travel block (a read of the calendar).
+
+The rename still takes the start from the approval email, so it says what was actually approved.
 
 ## Install
 
@@ -75,7 +102,7 @@ Or keep them in a file of their own, `car_file` (default `%LOCALAPPDATA%\calenda
 {"car_make": "Make", "car_model": "Model", "car_registration": "YOUR REG", "additional_information": ""}
 ```
 
-`[car]`, when it's there, wins. Any key can be used in the form's fields, and `start_time` is used if `[booking]` doesn't set one. The file must be one object of names and values, as above: anything else (a list, say) fails the booking with an error naming the file.
+`[car]`, when it's there, wins. Any key can be used in the form's fields, and `start_time` is used as a fixed start if `[booking]` doesn't set one. The file must be one object of names and values, as above: anything else (a list, say) fails the booking with an error naming the file.
 
 **3. Sign in**, once:
 
@@ -104,10 +131,10 @@ calendar-ev-charger-booking autostart on             # every 15 minutes in worki
 calendar-ev-charger-booking config                       create the settings file (if missing) and say where it is
 calendar-ev-charger-booking sign-in [--graph-only]       sign in to Microsoft, then to the form in the tool's Edge window
 calendar-ev-charger-booking book <date> [--submit]       fill in the form for a day; --submit sends it
-                [--start 09:00] [--headless] [--force]
+                [--start 09:00] [--headless] [--force]   (no --start: the fixed start, or the day's first travel block)
 calendar-ev-charger-booking run [--dry-run] [--hook] [--json]   one run
 calendar-ev-charger-booking approvals [--dry-run]        only apply the approval emails to the calendar
-calendar-ev-charger-booking status                       requests from today on, and whether each is approved
+calendar-ev-charger-booking status                       requests from today on, whether each is approved, and the start rule
 calendar-ev-charger-booking autostart on|off|status      the scheduled task
 ```
 
@@ -177,7 +204,7 @@ days = "Mon-Fri"                        # ...and only on these days
 
 [booking]
 days_ahead = 14                         # how far ahead to look
-start_time = "08:00"                    # the slot you ask for
+# start_time = "08:00"                  # optional: a fixed start, every day; without it, when the first travel block ends
 slot_hours = 4                          # how long a slot lasts (for the renamed entry)
 notice_days = 1                         # the first day considered is today + this
 weekdays_only = true
@@ -192,6 +219,7 @@ work_plan = "office"                    # the work plan must say this to book; "
 url = "https://forms.office.com/Pages/ResponsePage.aspx?id=YOUR-FORM-ID"
 questions = 6                           # how many questions it has: any other number stops the booking
 confirmation = "response was submitted|Your response was|Thanks"   # regex: the page after Submit
+start_choices = ["07:00", "07:30", "08:00"]   # optional: the start question's times, for rounding up before the form opens
 
 [[form.field]]                          # one per question to fill
 question = 1                            # its position on the form, from 1
@@ -290,7 +318,7 @@ work plan (`workHoursAndLocations`) isn't capped.
 
 ## Where things are
 
-- **State** (`state_file`): each requested day, when it was submitted and the charge point once approved. It's what stops a day being requested twice.
+- **State** (`state_file`): each requested day, its start (and, for a start from a travel block, `start_from`: why), when it was submitted and the charge point once approved. It's what stops a day being requested twice.
   - **A day is recorded just before its request is submitted**, and taken off again if the submission fails. So a state file that can't be written after a submission (a scanner or OneDrive holding it) can't lead to the day being requested again; if it can't be written beforehand, nothing is submitted and the run asks you. Writes are retried for a couple of seconds first.
   - If a failed submission can't be taken off again, the day stays marked as requested and the question says so: book it with `book --submit --force`.
   - **If it clicked Submit but saw no confirmation, the request may have gone, so the day stays marked as requested** and the question asks you to check for the approval email. If it didn't go through, book it with `book --submit --force`.

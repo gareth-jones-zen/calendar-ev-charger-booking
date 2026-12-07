@@ -24,9 +24,9 @@ public sealed class CliHost
     /// <summary>The booker for a real run: the form through a Live submit door. Tests give a fake.</summary>
     public Func<SubmitDoor, Booker> Booker { get; init; } = door => Runner.FormBooker(door, headless: true);
 
-    /// <summary>book's form: Form.Book by default.</summary>
-    public Func<Settings, DateOnly, SubmitDoor, bool, bool, string, string> BookForm { get; init; } =
-        (settings, day, door, submit, headless, start) => Form.Book(settings, day, door, submit, headless, start);
+    /// <summary>book's form: Form.Book by default (settings, day, door, submit, headless, start, roundUp).</summary>
+    public Func<Settings, DateOnly, SubmitDoor, bool, bool, string, bool, string> BookForm { get; init; } =
+        (settings, day, door, submit, headless, start, roundUp) => Form.Book(settings, day, door, submit, headless, start, roundUp: roundUp);
 
     public Action<Settings> FormSignIn { get; init; } = settings => Form.SignInWindow(settings);
     public Action<string, IEnumerable<string>> Notify { get; init; } = Toast.Notify;
@@ -186,7 +186,7 @@ public static class Cli
             {
                 "sign-in" => SignIn(settings, args.GraphOnly, host),
                 "book" => Book(settings, args, host),
-                "status" => Status(settings, host),
+                "status" => Status(settings, host, rule: true),
                 _ => RunCommand(settings, args, host),
             };
         }
@@ -217,7 +217,9 @@ public static class Cli
             var graph = host.Graph(settings, args.Scheduled ? false : null);
             // A dry run can't write: the calendar door refuses, and the form is never opened (or submitted).
             var door = args.DryRun ? WriteDoor.Refusing() : WriteDoor.Live(graph);
-            var booker = args.DryRun ? (s, d) => throw new WriteRefusedException("a booking in a dry run") : host.Booker(new SubmitDoor(SubmitMode.Live));
+            var booker = args.DryRun ? (s, d, t) => throw new WriteRefusedException("a booking in a dry run") : host.Booker(new SubmitDoor(SubmitMode.Live));
+            if (args.DryRun && args.Command != "approvals")
+                log(Runner.StartRule(settings));   // 2.7.0: how each day's start is chosen
             Report Once() => Runner.LockedRun(settings, new Outlook(settings, graph, door), booker, log, args.DryRun, args.Hook,
                 args.Command == "approvals", null, host.Now, host.HookRunner);
             // A scheduled run just after a wake or logon (2.6.0): a transient failure (the sign-in, the network, Edge, a
@@ -272,10 +274,14 @@ public static class Cli
                 Print(host.Out, $"Already requested for {Planner.Label(day)}; skipping (--force to request it again).");
                 return 0;
             }
-            var start = !string.IsNullOrEmpty(args.Start) ? args.Start : Form.StartTime(settings, Form.Car(settings));
+            // --start, else the fixed start, else (2.7.0) the day's first travel block's end, from the calendar.
+            var start = !string.IsNullOrEmpty(args.Start) ? new SlotStart(args.Start, "from --start", false)
+                : Form.FixedStart(settings, Form.Car(settings)) ?? BlockStart(settings, day, host);
+            if (start.FromBlock)
+                Print(host.Out, $"{Planner.Label(day)}: starting at {start.Time} ({start.Why}).");
             // Only `book --submit` (and a real run) may click Submit; a preview never reaches the door.
             if (!args.Submit)
-                outcome = host.BookForm(settings, day, SubmitDoor.Refusing, false, args.Headless, start);
+                outcome = host.BookForm(settings, day, SubmitDoor.Refusing, false, args.Headless, start.Time, start.FromBlock);
             else
             {
                 var submitted = Submit(settings, day, start, args.Headless, host);
@@ -292,12 +298,22 @@ public static class Cli
 
     /// <summary>Record the day, then submit; take the record off again if it wasn't submitted (see State). Null if it
     /// couldn't be recorded, so nothing was submitted.</summary>
-    private static string? Submit(Settings settings, DateOnly day, string start, bool headless, CliHost host)
+    /// <summary>The start from the day's first travel block (a read-only calendar read), or a FormError saying why
+    /// there's none, so `book` asks for --start.</summary>
+    private static SlotStart BlockStart(Settings settings, DateOnly day, CliHost host)
+    {
+        var outlook = new Outlook(settings, host.Graph(settings, null), WriteDoor.Refusing());
+        var blocks = Planner.FirstBlocks(settings, outlook.Events(day, day.AddDays(1)));
+        var (start, problem) = Planner.StartFor(settings, null, blocks.GetValueOrDefault(day));
+        return start ?? throw new FormError($"{Planner.Label(day)}: {problem}. Give a start with --start 08:00, or set [booking] start_time.");
+    }
+
+    private static string? Submit(Settings settings, DateOnly day, SlotStart start, bool headless, CliHost host)
     {
         JsonNode? before;
         try
         {
-            before = State.RecordSubmission(settings.StateFile, day, start, host.Now());
+            before = State.RecordSubmission(settings.StateFile, day, start.Time, host.Now(), start.FromBlock ? start.Why : null);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
@@ -307,7 +323,7 @@ public static class Cli
         string outcome;
         try
         {
-            outcome = host.BookForm(settings, day, new SubmitDoor(SubmitMode.Live), true, headless, start);
+            outcome = host.BookForm(settings, day, new SubmitDoor(SubmitMode.Live), true, headless, start.Time, start.FromBlock);
         }
         catch
         {
@@ -348,8 +364,9 @@ public static class Cli
         return 0;
     }
 
-    /// <summary>_status(): requests from today on, and whether each is approved.</summary>
-    internal static int Status(Settings settings, CliHost host)
+    /// <summary>_status(): requests from today on, and whether each is approved; a start from a travel block says so
+    /// (2.7.0). With rule, a last line says how new requests' start is chosen.</summary>
+    internal static int Status(Settings settings, CliHost host, bool rule = false)
     {
         var today = PyTime.Iso(DateOnly.FromDateTime(host.Now()));
         var upcoming = State.Load(settings.StateFile)
@@ -364,8 +381,11 @@ public static class Cli
             var start = entry.ContainsKey("start") ? Py.Str(entry["start"]) : "?";
             var pad = Math.Max(0, 5 - PyStr.Length(start));
             Print(host.Out, $"{Planner.Label(Planner.FromIsoDate(day))}  {start}{new string(' ', pad)}  "
-                            + (Py.Truthy(entry["approved"]) ? $"approved: {Py.Str(entry["approved"])}" : "awaiting approval"));
+                            + (Py.Truthy(entry["approved"]) ? $"approved: {Py.Str(entry["approved"])}" : "awaiting approval")
+                            + (entry["start_from"] is JsonValue from && from.TryGetValue<string>(out var why) ? $"  ({why})" : ""));
         }
+        if (rule)
+            Print(host.Out, Runner.StartRule(settings));
         return 0;
     }
 

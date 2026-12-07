@@ -15,7 +15,11 @@ public sealed class Folder : IDisposable
         // Every file the tool writes is in the folder, whichever way the settings are loaded.
         var files = string.Concat(new[] { "state_file", "log_file", "car_file", "edge_profile", "screenshots" }
             .Select(key => $"{key} = '{System.IO.Path.Combine(Path, key)}'\n"));
-        var text = files + EvChargerBooking.Settings.Template.ReplaceLineEndings("\n") + extra;
+        // These tests were written when the template fixed the start at 08:00; since 2.7.0 it leaves start_time out (the
+        // slot then starts when the first travel block ends), so it's put back here.
+        var template = EvChargerBooking.Settings.Template.ReplaceLineEndings("\n")
+            .Replace("# start_time = \"08:00\"   #", "start_time = \"08:00\"     #", StringComparison.Ordinal);
+        var text = files + template + extra;
         var path = System.IO.Path.Combine(Path, "config.toml");
         File.WriteAllText(path, text);
         Settings = EvChargerBooking.Settings.Parse(text, path);
@@ -244,7 +248,7 @@ public sealed class PythonTests : IDisposable
     {
         var fake = Outlook();
         var booked = new List<DateOnly>();
-        var report = Run(fake, (_, d) => { booked.Add(d); return "Submitted"; }, dryRun: true);
+        var report = Run(fake, (_, d, _) => { booked.Add(d); return "Submitted"; }, dryRun: true);
         Assert.Empty(booked);
         Assert.Empty(fake.Renamed);
         Assert.False(File.Exists(Config.StateFile));
@@ -257,20 +261,20 @@ public sealed class PythonTests : IDisposable
     public void test_run_books_records_and_renames()
     {
         var fake = Outlook();
-        var report = Run(fake, (_, d) => $"Submitted: {PyTime.Iso(d)}");
+        var report = Run(fake, (_, d, _) => $"Submitted: {PyTime.Iso(d)}");
         Assert.Equal(["2026-11-16", "2026-11-24"], report.Booked);
         var saved = State.Load(Config.StateFile);
         Assert.Equal("08:00", (string)saved["2026-11-16"]!["start"]!);
         Assert.Equal("Charger 1 (Rear)", (string)saved["2026-11-24"]!["approved"]!);
         Assert.Equal("""[["tue-morning", "Travel; EV – Charger 1 (Rear), 08:00–12:00", "Charger 1 (Rear)"]]""", PyJson.Dump(fake.Renamed, ensureAscii: false));
-        var again = Run(fake, (_, _) => throw new InvalidOperationException("booked twice"));
+        var again = Run(fake, (_, _, _) => throw new InvalidOperationException("booked twice"));
         Assert.Empty(again.Booked);
     }
 
     [Fact]
     public void test_failed_booking_is_a_question()
     {
-        var report = Run(Outlook(messages: []), (_, _) => "Not submitted: the form didn't load.");
+        var report = Run(Outlook(messages: []), (_, _, _) => "Not submitted: the form didn't load.");
         Assert.Equal(["2026-11-16", "2026-11-24"], report.Failed);
         Assert.Contains(report.Questions, q => q.Contains("booking FAILED"));
         Assert.False(File.Exists(Config.StateFile) && State.Load(Config.StateFile).Count > 0);
@@ -279,14 +283,14 @@ public sealed class PythonTests : IDisposable
     [Fact]
     public void test_unconfirmed_submit_is_kept_and_never_sent_again()
     {
-        var report = Run(Outlook(messages: []), (_, _) => $"{Form.Unconfirmed}. Check x.png");
+        var report = Run(Outlook(messages: []), (_, _, _) => $"{Form.Unconfirmed}. Check x.png");
         Assert.Equal(["2026-11-16", "2026-11-24"], report.Failed);
         var booked = report.Questions.Where(q => (q.StartsWith("Mon 16 Nov", StringComparison.Ordinal)
             || q.StartsWith("Tue 24 Nov", StringComparison.Ordinal)) && q.Contains("Submit", StringComparison.Ordinal)).ToList();
         Assert.Equal(2, booked.Count);
         Assert.All(booked, q => Assert.Contains("won't be sent again", q, StringComparison.Ordinal));
         Assert.Equal(["2026-11-16", "2026-11-24"], State.Load(Config.StateFile).Select(kv => kv.Key).Order(StringComparer.Ordinal));
-        var again = Run(Outlook(messages: []), (_, _) => throw new InvalidOperationException("sent twice"));
+        var again = Run(Outlook(messages: []), (_, _, _) => throw new InvalidOperationException("sent twice"));
         Assert.Empty(again.Booked);
     }
 
@@ -311,7 +315,7 @@ public sealed class PythonTests : IDisposable
     public void test_never_cancels()
     {
         State.Save(Config.StateFile, new JsonObject { ["2026-11-17"] = new JsonObject { ["start"] = "08:00", ["approved"] = "Charger 1 (Rear)" } });
-        var report = Run(Outlook(messages: []), (_, _) => "Submitted");
+        var report = Run(Outlook(messages: []), (_, _, _) => "Submitted");
         Assert.Contains(folder.Lines, line => line.Contains("no longer says office (not raised)"));
         Assert.DoesNotContain("Tue 17 Nov", string.Join(" ", report.Questions));
     }
@@ -319,7 +323,7 @@ public sealed class PythonTests : IDisposable
     [Fact]
     public void test_calendar_failure()
     {
-        Assert.Throws<CalendarError>(() => Run(new FakeOutlook() { EventsFail = "network down" }, (_, _) => "Submitted"));
+        Assert.Throws<CalendarError>(() => Run(new FakeOutlook() { EventsFail = "network down" }, (_, _, _) => "Submitted"));
     }
 
     [Fact]

@@ -109,6 +109,28 @@ public sealed class MockFormTests : IDisposable
     }
 
     [Fact]
+    public void A_start_from_a_travel_block_is_rounded_up_to_the_forms_next_time()
+    {
+        string? text = null;
+        var outcome = Form.Book(folder.Settings, new DateOnly(2026, 11, 24), new SubmitDoor(SubmitMode.LocalOnly), submit: true, headless: true,
+            start: "07:45", Quick with { PageText = t => text = t }, roundUp: true);
+        Assert.Equal("Submitted: Tue 24 Nov 2026, 08:00.", outcome);
+        Assert.Equal("08:00", (string)Submitted(text!)["model"]!["q2"]!);
+    }
+
+    [Fact]
+    public void A_start_after_the_forms_last_time_is_not_submitted()
+    {
+        string? text = null;
+        var door = new SubmitDoor(SubmitMode.LocalOnly);
+        var error = Assert.Throws<FormError>(() =>
+            Form.Book(folder.Settings, new DateOnly(2026, 11, 24), door, submit: true, headless: true, start: "09:00",
+                Quick with { PageText = t => text = t }, roundUp: true));
+        Assert.Equal("The form has no start time at or after 09:00 (its last is 08:30); not submitted.", error.Message);
+        Assert.Empty(door.Asked);
+    }
+
+    [Fact]
     public void A_busy_profile_waits_then_gives_up()
     {
         using var other = new WinBackground.NamedLock(Form.ProfileLockName(folder.Settings.EdgeProfile));

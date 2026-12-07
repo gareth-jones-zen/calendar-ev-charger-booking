@@ -236,6 +236,39 @@ public sealed class FormPage
         }
     }
 
+    /// <summary>The names of the visible options (an open dropdown's choices), named as <see cref="ClickRoleAsync"/>
+    /// names them; waits up to the timeout for the first to appear, then reads them all. Reads only.</summary>
+    public async Task<List<string>> OptionNamesAsync(TimeSpan timeout)
+    {
+        const string script = """
+            (() => {
+              const norm = s => (s || '').replace(/\s+/g, ' ').trim();
+              const label = e => {
+                if (e.getAttribute('aria-label')) return e.getAttribute('aria-label');
+                const by = e.getAttribute('aria-labelledby');
+                if (by) return by.split(/\s+/).map(id => { const t = document.getElementById(id); return t ? t.textContent : ''; }).join(' ');
+                return e.textContent;
+              };
+              return Array.from(document.querySelectorAll('[role="option"], option')).filter(e => {
+                const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; }).map(e => norm(label(e)));
+            })()
+            """;
+        var clock = Stopwatch.StartNew();
+        while (true)
+        {
+            var found = await Eval(script).ConfigureAwait(false);
+            if (found.ValueKind == JsonValueKind.Array && found.GetArrayLength() > 0)
+            {
+                await Task.Delay(300).ConfigureAwait(false);   // a list can still be filling in
+                found = await Eval(script).ConfigureAwait(false);
+                return found.EnumerateArray().Select(e => e.GetString() ?? "").ToList();
+            }
+            if (clock.Elapsed >= timeout)
+                return [];
+            await Task.Delay(250).ConfigureAwait(false);
+        }
+    }
+
     /// <summary>wait_for_selector("text=/pattern/i"): true once the page's text matches the pattern (as a JavaScript
     /// regular expression, ignoring case, as Playwright's selector read it).</summary>
     public async Task<bool> WaitForTextAsync(string pattern, TimeSpan timeout)

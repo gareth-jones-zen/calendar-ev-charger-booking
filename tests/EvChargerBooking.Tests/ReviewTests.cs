@@ -55,7 +55,7 @@ public sealed class ReviewTests : IDisposable
         [PythonTests.Event("2026-11-16", "Travel; EV"), PythonTests.Event("2026-11-17", "Travel; EV")], []);
 
     private Report LockedRun(bool hook, bool dryRun = false, bool approvalsOnly = false) =>
-        Runner.LockedRun(folder.Settings, Outlook(), (_, _) => "Submitted", folder.Log, dryRun, hook, approvalsOnly,
+        Runner.LockedRun(folder.Settings, Outlook(), (_, _, _) => "Submitted", folder.Log, dryRun, hook, approvalsOnly,
             new DateOnly(2026, 11, 12), () => new DateTime(2026, 11, 12, 8, 0, 0));
 
     [Fact]

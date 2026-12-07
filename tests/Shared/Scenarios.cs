@@ -121,6 +121,10 @@ public static class ScenarioRunner
         var text = (string)scenario["settings"]!;
         File.WriteAllText(path, text, new UTF8Encoding(false));
         var settings = Settings.Parse(text, path);
+        // 2.7.0: with no start_time (nor the car's) the slot starts when the day's first travel block ends. The goldens
+        // were recorded when the start was always 08:00, so a scenario that sets neither is given start_time = "08:00".
+        if (settings.StartTime.Length == 0 && !CarStart(scenario))
+            settings.StartTime = "08:00";
         settings.StateFile = Path.Combine(folder, "state.json");
         settings.LogFile = Path.Combine(folder, "log.txt");
         settings.CarFile = Path.Combine(folder, "car.json");
@@ -132,10 +136,25 @@ public static class ScenarioRunner
         return settings;
     }
 
+    /// <summary>Whether the scenario's car file gives a start_time (a JSON object with a truthy one).</summary>
+    private static bool CarStart(JsonObject scenario)
+    {
+        if (scenario["car"] is not JsonValue car || !car.TryGetValue<string>(out var text))
+            return false;
+        try
+        {
+            return PyJson.Parse(text) is JsonObject details && Py.Truthy(details["start_time"]);
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
     public static Booker BookerFor(JsonObject scenario, JsonArray calls)
     {
         var outcomes = scenario["booker"] as JsonObject ?? [];
-        return (_, day) =>
+        return (_, day, _) =>
         {
             calls.Add((JsonNode)JsonValue.Create(PyTime.Iso(day)));
             if (outcomes[PyTime.Iso(day)] is not JsonObject outcome)

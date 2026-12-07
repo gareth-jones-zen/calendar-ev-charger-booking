@@ -109,7 +109,7 @@ public sealed class DoorTests
             Out = output,
             Err = output,
             Graph = (_, _) => graph,
-            Booker = _ => (_, _) => { booked = true; return "Submitted"; },
+            Booker = _ => (_, _, _) => { booked = true; return "Submitted"; },
             Now = () => new DateTime(2026, 11, 12, 8, 0, 0),
         });
         Assert.Equal(0, code);

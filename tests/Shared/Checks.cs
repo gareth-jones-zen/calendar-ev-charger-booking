@@ -269,8 +269,25 @@ public static class Checks
                 differences.Add("cli " + string.Join(' ', argv));
         }
         compared++;
-        if (Settings.Template.ReplaceLineEndings("\n") != (string)golden["template"]!)
+        if (Settings.Template.ReplaceLineEndings("\n") != Template2_7((string)golden["template"]!))
             differences.Add("template");
         return (compared, differences);
+    }
+
+    /// <summary>Deliberate (2.7.0): start_time is optional, so the template comments it out and says what happens
+    /// without it, and names start_choices. Everything else is the Python's template, character for character.</summary>
+    private static string Template2_7(string python)
+    {
+        const string start = "start_time = \"08:00\"     # the slot you ask for\n";
+        const string confirmation = "confirmation = \"response was submitted|Your response was|Thanks\"\n";
+        if (!python.Contains(start, StringComparison.Ordinal) || !python.Contains(confirmation, StringComparison.Ordinal))
+            return python;
+        return python
+            .Replace(start, "# start_time = \"08:00\"   # optional: always ask for this start. Without it, the slot starts when the day's\n"
+                            + "#                        # first travel block ends (rounded up to the form's next start time)\n", StringComparison.Ordinal)
+            .Replace(confirmation, confirmation
+                                   + "# start_choices = [\"07:00\", \"07:30\", \"08:00\"]   # optional: the start question's times, so a run knows the start\n"
+                                   + "#                                               # (and a day too late to book) before it opens the form\n",
+                StringComparison.Ordinal);
     }
 }

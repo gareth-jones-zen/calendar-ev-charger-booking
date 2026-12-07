@@ -80,7 +80,7 @@ public sealed class SettleTests : IDisposable
             Out = new StringWriter(),
             Err = new StringWriter(),
             Graph = (_, _) => graph ?? new SignedOutGraph(() => calls++),
-            Booker = _ => (_, _) => throw new InvalidOperationException("booked"),
+            Booker = _ => (_, _, _) => throw new InvalidOperationException("booked"),
             Notify = (title, lines) => notes.Add(title + ": " + string.Join(" / ", lines)),
             Now = () => new DateTime(2026, 11, 12, 8, 0, 0),
             Settle = new SettleOptions

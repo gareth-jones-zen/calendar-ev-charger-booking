@@ -28,6 +28,11 @@ public sealed class FormSettings
     public int Questions { get; set; }   // 0: don't check
     public string Confirmation { get; set; } = DefaultConfirmation;
     public List<FormField> Fields { get; set; } = [];
+
+    /// <summary>2.7.0: the start question's times ("07:00", ...), optional. With them a run rounds a travel block's
+    /// end up to the form's next time, and skips a day ending after the last, before opening the form; without them
+    /// the form's own list is read when it's filled.</summary>
+    public List<string> StartChoices { get; set; } = [];
 }
 
 public sealed class ApprovalSettings
@@ -58,7 +63,8 @@ public sealed class Settings
 {
     public const string EnvConfig = "EV_CHARGER_BOOKING_CONFIG";
 
-    /// <summary>What `calendar-ev-charger-booking config` writes: the Python version's TEMPLATE, character for character.</summary>
+    /// <summary>What `calendar-ev-charger-booking config` writes: the Python version's TEMPLATE, character for character,
+    /// except (2.7.0) start_time, now optional and commented out, and start_choices.</summary>
     public const string Template = """
         # calendar-ev-charger-booking settings. See the README for what each one does.
 
@@ -70,7 +76,8 @@ public sealed class Settings
 
         [booking]
         days_ahead = 14          # how far ahead to look
-        start_time = "08:00"     # the slot you ask for
+        # start_time = "08:00"   # optional: always ask for this start. Without it, the slot starts when the day's
+        #                        # first travel block ends (rounded up to the form's next start time)
         slot_hours = 4           # how long a slot lasts
         notice_days = 1          # the first day considered is today + this
         weekdays_only = true
@@ -87,6 +94,8 @@ public sealed class Settings
         url = "https://forms.office.com/Pages/ResponsePage.aspx?id=YOUR-FORM-ID"
         questions = 6            # how many questions the form has: anything else stops the booking
         confirmation = "response was submitted|Your response was|Thanks"
+        # start_choices = ["07:00", "07:30", "08:00"]   # optional: the start question's times, so a run knows the start
+        #                                               # (and a day too late to book) before it opens the form
 
         # One [[form.field]] per question to fill, by its position on the form (1 is the first).
         # type: date, choice (a dropdown) or text. value: {date:...}, {start}, or any key in car_file.
@@ -359,6 +368,10 @@ public sealed class Settings
             Questions = form.TryGetValue("questions", out var questions) ? Int(questions) : 0,
             Confirmation = form.TryGetValue("confirmation", out var confirmation) ? Str(confirmation, "confirmation") : FormSettings.DefaultConfirmation,
         };
+        if (form.TryGetValue("start_choices", out var choices))
+            settings.Form.StartChoices = choices is TomlArray list && list.All(c => c is string)
+                ? list.Select(c => Time((string)c!, "Each of [form] start_choices")).ToList()
+                : throw new PyValueError($"[form] start_choices in {path} should be a list of times, as [\"07:00\", \"07:30\"].");
         // The confirmation is a JavaScript pattern in the page, as it was through Playwright's text=/…/i selector,
         // but the Python checked it with re.compile, so it's checked the same way here.
         Regex(settings.Form.Confirmation, "[form] confirmation");

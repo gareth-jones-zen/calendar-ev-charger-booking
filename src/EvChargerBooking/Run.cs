@@ -11,8 +11,8 @@ namespace EvChargerBooking;
 /// <summary>The work plan or calendar couldn't be read, so nothing was decided.</summary>
 public sealed class CalendarError(string message, Exception? inner = null) : Exception(message, inner);
 
-/// <summary>booker(config, day) -> outcome text; the form by default. Tests and parity checks pass a fake.</summary>
-public delegate string Booker(Settings settings, DateOnly day);
+/// <summary>booker(config, day, start) -> outcome text; the form by default. Tests and parity checks pass a fake.</summary>
+public delegate string Booker(Settings settings, DateOnly day, SlotStart start);
 
 /// <summary>What one run did: booked, failed, questions and the decisions (the Python's report dict).</summary>
 public sealed class Report
@@ -165,17 +165,33 @@ public static class Runner
         var (start, end) = Planner.Window(settings, today);
         Dictionary<DateOnly, HashSet<string>> workPlan;
         Dictionary<DateOnly, bool> entries;
+        List<JsonObject> events;
         try
         {
             workPlan = settings.WorkPlan.Length > 0 ? Planner.WorkPlanDays(outlook.WorkPlan(start, end)) : [];
-            entries = Planner.EntryDays(settings, outlook.Events(start, end));
+            events = outlook.Events(start, end);
+            entries = Planner.EntryDays(settings, events);
         }
         // A sign-in needed isn't a calendar problem: a scheduled run notifies "needs a sign-in", which says what to do.
         catch (Exception error) when (error is not WriteRefusedException and not M365Graph.SignInNeededException)
         {
             throw new CalendarError($"Couldn't read the work plan or calendar: {error.Message}", error);
         }
-        return Planner.Decide(settings, today, workPlan, entries, State.Load(settings.StateFile));
+        // 2.7.0: a fixed start (settings, or the car's) for every day; otherwise each day's first travel block's end.
+        var fixedStart = Form.FixedStart(settings, Car(settings));
+        var blocks = fixedStart is null ? Planner.FirstBlocks(settings, events) : [];
+        return Planner.Decide(settings, today, workPlan, entries, State.Load(settings.StateFile),
+            day => Planner.StartFor(settings, fixedStart, blocks.GetValueOrDefault(day)));
+    }
+
+    /// <summary>How new requests' start is chosen, in a line: the dry run's first line and status's last.</summary>
+    public static string StartRule(Settings settings)
+    {
+        if (Form.FixedStart(settings, Car(settings)) is { } fixedStart)
+            return $"Start: {fixedStart.Time} every day ({fixedStart.Why}).";
+        return $"Start: when the day's first {settings.Label} ends, "
+               + (settings.Form.StartChoices.Count > 0 ? "rounded up to the form's next start time ([form] start_choices)."
+                   : "rounded up to the form's next start time when it's filled in.");
     }
 
     /// <summary>run(): booker(settings, day) -> outcome text; the form (through the submit door) by default.</summary>
@@ -195,7 +211,8 @@ public static class Runner
                 else if (dryRun)
                     log(decision.Text);
                 else
-                    Book(settings, decision.Day, report, log, booker, now);
+                    Book(settings, decision.Day, decision.Start ?? new SlotStart(Form.StartTime(settings, Car(settings)), "from settings", false),
+                        report, log, booker, now);
             }
         }
         report.Questions.AddRange(ApplyApprovals(settings, outlook, today, dryRun, log));
@@ -235,15 +252,17 @@ public static class Runner
         return removed;
     }
 
-    private static void Book(Settings settings, DateOnly day, Report report, Action<string> log, Booker booker, Func<DateTime> now)
+    private static void Book(Settings settings, DateOnly day, SlotStart start, Report report, Action<string> log, Booker booker, Func<DateTime> now)
     {
-        var start = Form.StartTime(settings, Car(settings));
         var label = Planner.Label(day);
+        if (start.FromBlock)
+            log($"book {label} at {start.Time} ({start.Why})");
         string outcome;
         JsonNode? before;
         try
         {
-            before = State.RecordSubmission(settings.StateFile, day, start, now());   // first, so it's never sent twice
+            // first, so it's never sent twice
+            before = State.RecordSubmission(settings.StateFile, day, start.Time, now(), start.FromBlock ? start.Why : null);
         }
         catch (Exception error)
         {
@@ -255,7 +274,7 @@ public static class Runner
         }
         try
         {
-            outcome = booker(settings, day);
+            outcome = booker(settings, day, start);
         }
         catch (WriteRefusedException)
         {
@@ -315,7 +334,7 @@ public static class Runner
 
     /// <summary>The real booker: the form, headless or not, through the given submit door.</summary>
     public static Booker FormBooker(SubmitDoor door, bool headless, FormOptions? options = null) =>
-        (settings, day) => Form.Book(settings, day, door, submit: true, headless: headless, start: Form.StartTime(settings, Car(settings)), options);
+        (settings, day, start) => Form.Book(settings, day, door, submit: true, headless: headless, start: start.Time, options, roundUp: start.FromBlock);
 
     /// <summary>The hook's stdin: json.dumps of config, questions, booked, failed and summary.</summary>
     public static string HookPayload(string configPath, Report report) => PyJson.Dump(HookReport(configPath, report));

@@ -47,7 +47,7 @@ public sealed class FixedBugTests : IDisposable
         File.WriteAllText(Config.Path, text);
     }
 
-    private (int Code, string Out, string Err) Cli(Func<Settings, DateOnly, SubmitDoor, bool, bool, string, string> form, params string[] argv)
+    private (int Code, string Out, string Err) Cli(Func<Settings, DateOnly, SubmitDoor, bool, bool, string, bool, string> form, params string[] argv)
     {
         var output = new StringWriter();
         var error = new StringWriter();
@@ -67,7 +67,7 @@ public sealed class FixedBugTests : IDisposable
     public void test_sign_in_needed_while_planning_is_not_a_calendar_error()
     {
         var fake = Outlook(fail: new JsonObject { ["sign_in"] = "No usable sign-in." });
-        Assert.Throws<M365Graph.SignInNeededException>(() => Run(fake, (_, _) => "Submitted"));
+        Assert.Throws<M365Graph.SignInNeededException>(() => Run(fake, (_, _, _) => "Submitted"));
         Assert.Equal("SignInNeeded", Runner.PythonType(new M365Graph.SignInNeededException("x")));
     }
 
@@ -80,7 +80,7 @@ public sealed class FixedBugTests : IDisposable
             Out = new StringWriter(),
             Err = new StringWriter(),
             Graph = (_, _) => new SignedOutGraph(),
-            Booker = _ => (_, _) => throw new InvalidOperationException("booked"),
+            Booker = _ => (_, _, _) => throw new InvalidOperationException("booked"),
             Notify = (title, _) => notes.Add(title),
             Now = () => new DateTime(2026, 11, 12, 8, 0, 0),
         });
@@ -109,7 +109,7 @@ public sealed class FixedBugTests : IDisposable
         Report report;
         try
         {
-            report = Run(Outlook(), (settings, day) =>
+            report = Run(Outlook(), (settings, day, _) =>
             {
                 Assert.True(State.Load(settings.StateFile).ContainsKey(PyTime.Iso(day)));   // recorded before the submit
                 held ??= Hold();   // so the state file failing from now on can't lose it
@@ -123,7 +123,7 @@ public sealed class FixedBugTests : IDisposable
         Assert.Equal(["2026-11-16"], report.Booked);
         Assert.Contains(report.Questions, q => q.StartsWith("Tue 24 Nov: booking FAILED. Not submitted: couldn't record it in the state file first.", StringComparison.Ordinal));
         Assert.Equal(["2026-11-16"], State.Load(Config.StateFile).Select(kv => kv.Key));
-        var again = Run(Outlook(), (_, d) => PyTime.Iso(d) == "2026-11-24" ? "Submitted" : throw new InvalidOperationException("asked twice"));
+        var again = Run(Outlook(), (_, d, _) => PyTime.Iso(d) == "2026-11-24" ? "Submitted" : throw new InvalidOperationException("asked twice"));
         Assert.Equal(["2026-11-24"], again.Booked);
     }
 
@@ -133,7 +133,7 @@ public sealed class FixedBugTests : IDisposable
         Config.Approvals.Enabled = false;
         Report report;
         using (Hold())
-            report = Run(Outlook(), (_, _) => throw new InvalidOperationException("submitted without a record"));
+            report = Run(Outlook(), (_, _, _) => throw new InvalidOperationException("submitted without a record"));
         Assert.Empty(report.Booked);
         Assert.Equal(["2026-11-16", "2026-11-24"], report.Failed);
         var failed = report.Questions.Where(q => q.Contains("FAILED", StringComparison.Ordinal)).ToList();
@@ -144,10 +144,10 @@ public sealed class FixedBugTests : IDisposable
     [Fact]
     public void test_failed_submit_is_taken_off_so_the_next_run_retries()
     {
-        var report = Run(Outlook(messages: []), (_, _) => throw new FormError("The form didn't load."));
+        var report = Run(Outlook(messages: []), (_, _, _) => throw new FormError("The form didn't load."));
         Assert.Equal(["2026-11-16", "2026-11-24"], report.Failed);
         Assert.Empty(State.Load(Config.StateFile));
-        var again = Run(Outlook(messages: []), (_, d) => $"Submitted: {PyTime.Iso(d)}");
+        var again = Run(Outlook(messages: []), (_, d, _) => $"Submitted: {PyTime.Iso(d)}");
         Assert.Equal(["2026-11-16", "2026-11-24"], again.Booked);
     }
 
@@ -159,7 +159,7 @@ public sealed class FixedBugTests : IDisposable
         Report report;
         try
         {
-            report = Run(Outlook(), (_, _) =>
+            report = Run(Outlook(), (_, _, _) =>
             {
                 held ??= Hold();
                 return "Not submitted: the form didn't load.";
@@ -178,7 +178,7 @@ public sealed class FixedBugTests : IDisposable
     public void test_book_submit_records_first_and_undoes_a_failure()
     {
         var seen = new List<bool>();
-        var (code, _, _) = Cli((settings, day, _, _, _, _) =>
+        var (code, _, _) = Cli((settings, day, _, _, _, _, _) =>
         {
             seen.Add(State.Load(settings.StateFile).ContainsKey(PyTime.Iso(day)));
             return "Not submitted: the form didn't load.";
@@ -188,12 +188,12 @@ public sealed class FixedBugTests : IDisposable
         Assert.False(State.Load(Config.StateFile).ContainsKey("2026-11-26"));
         // Clicked Submit with no confirmation: it may have gone, so the record stays (GJ, 13 Nov 2026).
         string output;
-        (code, output, _) = Cli((_, _, _, _, _, _) => $"{Form.Unconfirmed}. Check x.png", "book", "2026-11-26", "--submit");
+        (code, output, _) = Cli((_, _, _, _, _, _, _) => $"{Form.Unconfirmed}. Check x.png", "book", "2026-11-26", "--submit");
         Assert.Equal(1, code);
         Assert.True(State.Load(Config.StateFile).ContainsKey("2026-11-26"));
         Assert.Contains("won't send it again", output, StringComparison.Ordinal);
         State.Save(Config.StateFile, []);
-        (code, _, _) = Cli((_, _, _, _, _, _) => "Submitted: Thu 26 Nov 2026, 08:00.", "book", "2026-11-26", "--submit");
+        (code, _, _) = Cli((_, _, _, _, _, _, _) => "Submitted: Thu 26 Nov 2026, 08:00.", "book", "2026-11-26", "--submit");
         Assert.Equal(0, code);
         Assert.Equal("08:00", (string)State.Load(Config.StateFile)["2026-11-26"]!["start"]!);
     }
@@ -201,7 +201,7 @@ public sealed class FixedBugTests : IDisposable
     [Fact]
     public void test_book_submit_undoes_when_the_form_raises()
     {
-        var (code, _, err) = Cli((_, _, _, _, _, _) => throw new FormError("The form didn't load."), "book", "2026-11-26", "--submit");
+        var (code, _, err) = Cli((_, _, _, _, _, _, _) => throw new FormError("The form didn't load."), "book", "2026-11-26", "--submit");
         Assert.Equal(2, code);
         Assert.Contains("The form didn't load.", err, StringComparison.Ordinal);
         Assert.False(State.Load(Config.StateFile).ContainsKey("2026-11-26"));
@@ -213,7 +213,7 @@ public sealed class FixedBugTests : IDisposable
         int code;
         string err;
         using (Hold())
-            (code, _, err) = Cli((_, _, _, _, _, _) => throw new InvalidOperationException("submitted without a record"), "book", "2026-11-26", "--submit");
+            (code, _, err) = Cli((_, _, _, _, _, _, _) => throw new InvalidOperationException("submitted without a record"), "book", "2026-11-26", "--submit");
         Assert.Equal(1, code);
         Assert.Contains("Not submitted", err, StringComparison.Ordinal);
     }
@@ -256,9 +256,9 @@ public sealed class FixedBugTests : IDisposable
             Assert.Contains(Config.CarFile, error.Message, StringComparison.Ordinal);
         }
         File.WriteAllText(Config.CarFile, "[1, 2]");
-        Config.StartTime = "";
+        Config.StartTime = "08:00";   // 2.7.0: a fixed start, as this test always had (none now reads the calendar)
         Config.Approvals.Enabled = false;
-        var report = Run(Outlook(), (settings, _) =>
+        var report = Run(Outlook(), (settings, _, _) =>
         {
             Form.Car(settings);   // what the real form does first
             return "Submitted";
@@ -286,8 +286,8 @@ public sealed class FixedBugTests : IDisposable
             thread.Join();
             return "Submitted: Thu 26 Nov 2026, 08:00.";
         }
-        Cli((settings, _, _, _, _, _) => Probe(settings), "book", "2026-11-26", "--submit", "--force");
-        Cli((settings, _, _, _, _, _) => Probe(settings), "book", "2026-11-26");
+        Cli((settings, _, _, _, _, _, _) => Probe(settings), "book", "2026-11-26", "--submit", "--force");
+        Cli((settings, _, _, _, _, _, _) => Probe(settings), "book", "2026-11-26");
         Assert.Equal([true, true], held);
     }
 }
