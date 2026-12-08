@@ -20,7 +20,7 @@ public interface IOutlook
     /// Items until it's emptied, makes no difference).</summary>
     List<JsonObject> MessagesFrom(string sender, DateOnly since);
 
-    /// <summary>The morning entry's new subject, and its location when one is given. Only ever through the write
+    /// <summary>The travel block's new subject, and its location when one is given. Only ever through the write
     /// door.</summary>
     void Rename(string eventId, string subject, string? location);
 }
@@ -61,7 +61,7 @@ public sealed class ReadOnlyGraph(IGraph inner) : IGraph
 /// rename, is sent once.</summary>
 public sealed class M365GraphClient(GraphClient client) : IGraph
 {
-    /// <summary>Calendars.ReadWrite (to rename the morning entry) and Mail.Read (the replies).</summary>
+    /// <summary>Calendars.ReadWrite (to rename the travel block) and Mail.Read (the replies).</summary>
     public static readonly IReadOnlyList<string> Scopes = ["Calendars.ReadWrite", "Mail.Read"];
 
     public const string SignInHint = "At a console, run: calendar-ev-charger-booking sign-in";

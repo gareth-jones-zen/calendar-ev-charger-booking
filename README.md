@@ -7,7 +7,7 @@ It's for workplaces where charging slots are requested through a **Microsoft For
 1. **Looks ahead** (14 days by default) for calendar entries that ask for a slot. The usual habit is a "Travel" block on each office day, with "EV" in it when you want the charger: `Travel; EV`.
 2. **Checks Outlook's "My work plan"** says you're in the office that day (optional).
 3. **Submits the form** for each such day, once, starting when that day's first travel block ends (or at a fixed time you set).
-4. **Reads the approval emails** and renames that morning's entry with the charge point you were given: `Travel; EV – Charger 1 (Rear), 08:00–12:00`, with the charger as the location.
+4. **Reads the approval emails** and renames the travel block that asked for the slot with the charge point you were given: `Travel; EV – Charger 1 (Rear), 08:00–12:00`, with the charger as the location.
 5. **Asks you** about anything it can't decide (below), with a Windows notification.
 
 **It never cancels anything.** Cancelling means contacting whoever runs the chargers, so that's left to you. A day you've requested that's no longer an office day is logged, not raised.
@@ -55,6 +55,22 @@ request's start came from and, last, how new ones are chosen. `book <date>` with
 without one, that day's first travel block (a read of the calendar).
 
 The rename still takes the start from the approval email, so it says what was actually approved.
+
+## Which block the approval goes into
+
+**The travel block that caused the booking, whenever it starts** (2.7.1): the day's first travel block, the same one
+whose end gave the start, so a 13:00 arrival block is renamed just as a 07:00 one is. With a fixed start it's still the
+day's first travel block.
+
+- **It's recorded when the day is booked** (its event id, start and end, as `block` in the state file), and the
+  approval is written into that block when it arrives.
+- **If that block has moved or gone**, the day's first travel block is renamed instead (the log says so). If there's
+  no travel block that day at all, nothing is renamed and you're asked (a question, so a review item): nothing else is
+  guessed at.
+- **A later travel block that day (the journey home) is never renamed.**
+- A day booked before 2.7.1 (nothing recorded) goes into the day's first travel block; with none, it's logged as
+  before, not raised.
+- `[approvals] morning_before` is no longer used: it's still accepted, so existing settings load, and ignored.
 
 ## Install
 
@@ -236,8 +252,8 @@ start = 'Start Time\s*-\s*(\d{1,2}:\d{2})'  # regex on the body: the start time
 point = 'assigned;\s*(.+?\))'           # regex on the body: the charge point
 charge_points = ["Charger 1 (Rear)"]    # optional: names to look for if `point` finds nothing
 look_back_days = 60                     # how far back to read replies
-rename = "Travel; EV – {point}, {start}–{end}"  # the morning entry's new subject ({point}, {start}, {end}, {date:...})
-morning_before = 12                     # the entry renamed starts before this hour; later ones are left alone
+rename = "Travel; EV – {point}, {start}–{end}"  # the travel block's new subject ({point}, {start}, {end}, {date:...})
+# morning_before = 12                   # ignored since 2.7.1 (still accepted): the block that asked for the slot is renamed
 set_location = true                     # put the charge point in the entry's location too
 chase_next_working_day = true           # ask if the next working day's request isn't approved yet
 

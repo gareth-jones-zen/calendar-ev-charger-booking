@@ -215,9 +215,12 @@ public sealed class PythonTests : IDisposable
     [Fact]
     public void test_morning_entry_only()
     {
+        // 2.7.1: the day's first travel block, whenever it starts (the Python left one starting at noon or later alone;
+        // with only the evening block, it's now that one).
         JsonObject[] events = [Event("2026-11-24", "Travel", 17, "evening"), Event("2026-11-24", "Travel; EV", 7, "morning"), Event("2026-11-24", "Standup", 9, "standup")];
-        Assert.Equal("morning", (string)Planner.MorningEntry(Config, events, new DateOnly(2026, 11, 24))!["id"]!);
-        Assert.Null(Planner.MorningEntry(Config, events[..1], new DateOnly(2026, 11, 24)));
+        Assert.Equal("morning", (string)Planner.BlockToRename(Config, events, new DateOnly(2026, 11, 24), null).Block!["id"]!);
+        Assert.Equal("evening", (string)Planner.BlockToRename(Config, events[..1], new DateOnly(2026, 11, 24), null).Block!["id"]!);
+        Assert.Null(Planner.BlockToRename(Config, events[2..], new DateOnly(2026, 11, 24), null).Block);
     }
 
     [Fact]
@@ -302,9 +305,14 @@ public sealed class PythonTests : IDisposable
     [Fact]
     public void test_approved_with_no_morning_entry_is_logged_not_raised()
     {
-        var fake = Outlook(events: [Event("2026-11-24", "Travel", 17)]);
+        // 2.7.1: an evening block is the day's first, so it's renamed now; with no travel block at all, logged as before.
+        var fake = Outlook(events: [Event("2026-11-24", "Travel", 17), Event("2026-11-24", "Standup", 9)]);
         Assert.Empty(Runner.ApplyApprovals(Config, fake, Today, false, folder.Log));
-        Assert.Contains(folder.Lines, line => line.Contains("no morning Travel block to update (not raised)"));
+        Assert.Contains(folder.Lines, line => line.StartsWith("updated Tue 24 Nov Travel block -> ", StringComparison.Ordinal));
+        folder.Lines.Clear();
+        fake = Outlook(events: [Event("2026-11-24", "Standup", 9)]);
+        Assert.Empty(Runner.ApplyApprovals(Config, fake, Today, false, folder.Log));
+        Assert.Contains(folder.Lines, line => line.Contains("no Travel block that day to update (not raised)"));
     }
 
     [Fact]

@@ -80,8 +80,8 @@ public static class Runner
         _ => error.GetType().Name,
     };
 
-    /// <summary>apply_approvals(): write each approved charge point into that day's morning entry, and return the
-    /// questions.</summary>
+    /// <summary>apply_approvals(): write each approved charge point into the travel block that caused that day's
+    /// booking (2.7.1; before, the day's block starting before morning_before), and return the questions.</summary>
     public static List<string> ApplyApprovals(Settings settings, IOutlook outlook, DateOnly today, bool dryRun, Action<string> log)
     {
         var rules = settings.Approvals;
@@ -109,15 +109,29 @@ public static class Runner
                     state[key] = entry = [];
                 entry["approved"] = reply.Point;
                 var events = outlook.Events(day, day.AddDays(1));
-                var found = Planner.MorningEntry(settings, events, day);
+                // 2.7.1: the block that caused the booking (recorded when it was booked), whenever it starts; if it's
+                // gone or moved, the day's first travel block. Never a later one (the journey home).
+                var recorded = entry["block"] as JsonObject;
+                var (found, moved) = Planner.BlockToRename(settings, events, day, recorded);
                 if (found is null)
                 {
-                    // Usually a day you're no longer going in. Cancelling is left to you, so it isn't raised.
-                    log($"{label}: EV approved ({reply.Point}) but no morning {settings.Label} to update (not raised)");
+                    if (recorded is null)
+                    {
+                        // Usually a day you're no longer going in. Cancelling is left to you, so it isn't raised.
+                        log($"{label}: EV approved ({reply.Point}) but no {settings.Label} that day to update (not raised)");
+                        continue;
+                    }
+                    // The block that asked for the slot has gone, and there's no other: nothing is guessed at.
+                    log($"{label}: EV approved ({reply.Point}) but the {settings.Label} that asked for it has gone, and there's no other that day: not updated");
+                    questions.Add($"{label}: EV approved ({reply.Point}), but the {settings.Label} that asked for it has gone and "
+                                  + $"there's no other {settings.Label} that day, so the calendar wasn't updated. If you're still going in, "
+                                  + "put the block back; if not, cancel the slot with Facilities.");
                     continue;
                 }
                 if (Planner.Subject(found) == subject)
                     continue;
+                if (moved)   // said only when there's something to update, not on every run after
+                    log($"{label}: the {settings.Label} that asked for the slot has moved or gone; the day's first ({Planner.Times(settings, found)}) is updated instead");
                 if (dryRun)
                 {
                     log($"would update {label} {settings.Label} -> {subject}");
@@ -180,8 +194,12 @@ public static class Runner
         // 2.7.0: a fixed start (settings, or the car's) for every day; otherwise each day's first travel block's end.
         var fixedStart = Form.FixedStart(settings, Car(settings));
         var blocks = fixedStart is null ? Planner.FirstBlocks(settings, events) : [];
+        // 2.7.1: each booking records the block that caused it (the day's first), so the approval is written into it.
+        var first = Planner.FirstEntries(settings, events);
         return Planner.Decide(settings, today, workPlan, entries, State.Load(settings.StateFile),
-            day => Planner.StartFor(settings, fixedStart, blocks.GetValueOrDefault(day)));
+                day => Planner.StartFor(settings, fixedStart, blocks.GetValueOrDefault(day)))
+            .Select(d => d.Action == "book" && first.GetValueOrDefault(d.Day) is { } block ? d with { Block = Planner.BlockRecord(settings, block) } : d)
+            .ToList();
     }
 
     /// <summary>How new requests' start is chosen, in a line: the dry run's first line and status's last.</summary>
@@ -212,7 +230,7 @@ public static class Runner
                     log(decision.Text);
                 else
                     Book(settings, decision.Day, decision.Start ?? new SlotStart(Form.StartTime(settings, Car(settings)), "from settings", false),
-                        report, log, booker, now);
+                        decision.Block, report, log, booker, now);
             }
         }
         report.Questions.AddRange(ApplyApprovals(settings, outlook, today, dryRun, log));
@@ -252,7 +270,7 @@ public static class Runner
         return removed;
     }
 
-    private static void Book(Settings settings, DateOnly day, SlotStart start, Report report, Action<string> log, Booker booker, Func<DateTime> now)
+    private static void Book(Settings settings, DateOnly day, SlotStart start, JsonObject? block, Report report, Action<string> log, Booker booker, Func<DateTime> now)
     {
         var label = Planner.Label(day);
         if (start.FromBlock)
@@ -262,7 +280,7 @@ public static class Runner
         try
         {
             // first, so it's never sent twice
-            before = State.RecordSubmission(settings.StateFile, day, start.Time, now(), start.FromBlock ? start.Why : null);
+            before = State.RecordSubmission(settings.StateFile, day, start.Time, now(), start.FromBlock ? start.Why : null, block);
         }
         catch (Exception error)
         {

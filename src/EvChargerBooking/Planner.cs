@@ -6,8 +6,8 @@ using PyCompat;
 namespace EvChargerBooking;
 
 /// <summary>One day's decision: book, ask or log, the text that goes with it, and for a booking the start it asks
-/// for.</summary>
-public sealed record Decision(DateOnly Day, string Action, string Text, SlotStart? Start = null);
+/// for and the travel block that caused it (2.7.1: recorded, so the approval is written into that block).</summary>
+public sealed record Decision(DateOnly Day, string Action, string Text, SlotStart? Start = null, JsonObject? Block = null);
 
 /// <summary>The start a booking asks for, and why: a fixed one ([booking] start_time, or the car's start_time) used
 /// exactly; or one from the end of the day's first travel block (2.7.0), which the form rounds up to its next start
@@ -92,7 +92,12 @@ public static partial class Planner
     /// <summary>Each day's first travel block (the earliest-starting entry matching [trigger] entry, in local time),
     /// and when it ends. Graph is asked for the settings' time zone, but a time given in another zone (UTC, say) is
     /// converted, summer time included.</summary>
-    public static Dictionary<DateOnly, FirstBlock> FirstBlocks(Settings settings, IEnumerable<JsonObject> events)
+    public static Dictionary<DateOnly, FirstBlock> FirstBlocks(Settings settings, IEnumerable<JsonObject> events) =>
+        FirstEntries(settings, events).ToDictionary(kv => kv.Key, kv => BlockEnd(settings, kv.Value, kv.Key));
+
+    /// <summary>Each day's first travel block itself (the earliest-starting entry matching [trigger] entry, in local
+    /// time): the block that asks for the day's slot, and (2.7.1) the one the approval is written into.</summary>
+    public static Dictionary<DateOnly, JsonObject> FirstEntries(Settings settings, IEnumerable<JsonObject> events)
     {
         var first = new Dictionary<DateOnly, (DateTime Start, JsonObject Event)>();
         foreach (var e in events)
@@ -103,7 +108,57 @@ public static partial class Planner
             if (!first.TryGetValue(day, out var seen) || start < seen.Start)
                 first[day] = (start, e);
         }
-        return first.ToDictionary(kv => kv.Key, kv => BlockEnd(settings, kv.Value.Event, kv.Key));
+        return first.ToDictionary(kv => kv.Key, kv => kv.Value.Event);
+    }
+
+    /// <summary>What the state records of the block that caused a booking (2.7.1), so the approval is written into
+    /// that block: its event id, and its start and end in local time ("2026-12-14T13:00"; the end only when the
+    /// calendar was read with ends, so without a fixed start).</summary>
+    public static JsonObject BlockRecord(Settings settings, JsonObject block)
+    {
+        var record = new JsonObject { ["id"] = block["id"] is JsonValue id ? Py.Str(id) : null };
+        if (LocalTime(block["start"], settings.Timezone) is { } start)
+            record["start"] = Stamp(start);
+        if (LocalTime(block["end"], settings.Timezone) is { } end)
+            record["end"] = Stamp(end);
+        return record;
+    }
+
+    private static string Stamp(DateTime time) => time.ToString("yyyy-MM-dd'T'HH:mm", CultureInfo.InvariantCulture);
+
+    /// <summary>"07:00–08:00" (or "07:00" with no end): a block's times, for the log.</summary>
+    public static string Times(Settings settings, JsonObject block)
+    {
+        var start = LocalTime(block["start"], settings.Timezone);
+        var end = LocalTime(block["end"], settings.Timezone);
+        var text = start?.ToString("HH:mm", CultureInfo.InvariantCulture) ?? "?";
+        return end is null ? text : $"{text}–{end.Value.ToString("HH:mm", CultureInfo.InvariantCulture)}";
+    }
+
+    /// <summary>The travel block an approval for a day is written into (2.7.1): the block recorded when the day was
+    /// booked, if it's still there at the same times and still a travel block; otherwise that day's first travel block.
+    /// Moved says the recorded block wasn't found as it was. A later block that day (the journey home) is never
+    /// chosen while an earlier one is there.</summary>
+    public static (JsonObject? Block, bool Moved) BlockToRename(Settings settings, IEnumerable<JsonObject> events, DateOnly day, JsonObject? recorded)
+    {
+        var list = events.ToList();
+        if (recorded?["id"] is JsonValue idValue && idValue.TryGetValue<string>(out var id))
+        {
+            var same = list.FirstOrDefault(e => e["id"] is JsonValue v && Py.Str(v) == id && IsEntry(settings, Subject(e)));
+            if (same is not null && SameTimes(settings, same, recorded))
+                return (same, false);
+        }
+        return (FirstEntries(settings, list).GetValueOrDefault(day), recorded is not null);
+    }
+
+    private static bool SameTimes(Settings settings, JsonObject block, JsonObject recorded)
+    {
+        var now = BlockRecord(settings, block);
+        static string? Text(JsonNode? n) => n is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
+        if (Text(now["start"]) != Text(recorded["start"]))
+            return false;
+        // The end is compared when both have one (a fixed start's calendar read has no ends).
+        return Text(now["end"]) is not { } end || Text(recorded["end"]) is not { } was || end == was;
     }
 
     private static FirstBlock BlockEnd(Settings settings, JsonObject block, DateOnly day)
@@ -303,7 +358,7 @@ public static partial class Planner
         return latest;
     }
 
-    /// <summary>The morning entry's new subject (by default "Travel; EV – Charger 1 (Rear), 08:00–12:00").</summary>
+    /// <summary>The travel block's new subject once approved (by default "Travel; EV – Charger 1 (Rear), 08:00–12:00").</summary>
     public static string Renamed(Settings settings, Reply reply)
     {
         var start = StrpHourMinute(reply.Start);
@@ -335,30 +390,6 @@ public static partial class Planner
     [System.Text.RegularExpressions.GeneratedRegex(@"\A(2[0-3]|[0-1]\d|\d):([0-5]\d|\d)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex HourMinute();
 
-    /// <summary>The earliest entry on that day starting before morning_before (an evening one is left alone).</summary>
-    public static JsonObject? MorningEntry(Settings settings, IEnumerable<JsonObject> events, DateOnly day)
-    {
-        var iso = PyTime.Iso(day);
-        return events
-            .Where(e => IsEntry(settings, Subject(e)) && PyStr.Head(StartText(e), 10) == iso
-                        && Hour(StartText(e)) < settings.Approvals.MorningBefore)
-            .OrderBy(StartText, PyStr.Order)
-            .FirstOrDefault();
-    }
-
-    /// <summary>int(dateTime[11:13]), with int()'s message when it isn't a number.</summary>
-    private static long Hour(string start)
-    {
-        var text = start.Length > 11 ? start[11..Math.Min(13, start.Length)] : "";
-        try
-        {
-            return PyStr.Int(text);
-        }
-        catch (FormatException)
-        {
-            throw new PyValueError($"invalid literal for int() with base 10: {Py.ReprString(text)}");
-        }
-    }
 
     /// <summary>date.fromisoformat("yyyy-mm-dd"), with Python 3.14's messages.</summary>
     public static DateOnly FromIsoDate(string text)

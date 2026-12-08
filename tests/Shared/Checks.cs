@@ -46,12 +46,60 @@ public static class Checks
             var scenario = (JsonObject)node!;
             var expected = (JsonObject)scenario["expected"]!;
             var actual = ScenarioRunner.Run(scenario);
+            var name = (string)scenario["name"]!;
+            var cutOff = CutOffScenarios.Contains(name);
+            var cutOffDiffers = false;
             foreach (var (key, value) in expected)
-                if (ScenarioRunner.Canonical(value) != ScenarioRunner.Canonical(actual[key]))
-                    differences.Add($"{scenario["name"]}: {key}");
+            {
+                var (want, got) = key switch
+                {
+                    "state" => (value, WithoutBlocks(actual[key])),
+                    "log" => (NoMorning(value), actual[key]),
+                    _ => (value, actual[key]),
+                };
+                if (ScenarioRunner.Canonical(want) == ScenarioRunner.Canonical(got))
+                    continue;
+                if (cutOff && key is "log" or "renamed" or "calls")
+                    cutOffDiffers = true;
+                else
+                    differences.Add($"{name}: {key}");
+            }
+            if (cutOff && !cutOffDiffers)
+                differences.Add($"{name}: listed in CutOffScenarios but matches the Python (take it off the list)");
         }
         return (scenarios.Count, differences);
     }
+
+    /// <summary>Deliberate (2.7.1): the scenarios where the Python left an approved day's first travel block alone
+    /// because it started at or after morning_before, and the port now writes the approval into it (or, in a dry run,
+    /// says it would). Only their log, renamed and calls differ; everything else is still compared. Checked when the
+    /// list was made: each differs only by the cut-off (the port with the cut-off at 24:00 gives the same as now).</summary>
+    private static readonly HashSet<string> CutOffScenarios =
+    [
+        "s0", "s2", "s5", "s9", "s42", "s47", "s62", "s72", "s117", "s137", "s154", "s161", "s166", "s170", "s177", "s190",
+        "s199", "s200", "s204", "s218", "s226", "s229", "s234", "s240", "s244", "s251", "s318", "s323", "s328", "s353",
+        "s359", "s369", "s375", "s392", "s393",
+    ];
+
+    /// <summary>Deliberate (2.7.1): a booking records the travel block that caused it ("block" in the day's entry), which
+    /// the Python never wrote; the state is compared without it.</summary>
+    private static JsonNode? WithoutBlocks(JsonNode? saved)
+    {
+        if (saved is not JsonValue v || !v.TryGetValue<string>(out var text) || !text.Contains("\"block\"", StringComparison.Ordinal))
+            return saved;
+        var state = (JsonObject)PyJson.Parse(text)!;
+        foreach (var (_, entry) in state)
+            (entry as JsonObject)?.Remove("block");
+        return JsonValue.Create(State.Text(state));
+    }
+
+    /// <summary>Deliberate (2.7.1): with no block to write an approval into, the log says "no {label} that day" where the
+    /// Python said "no morning {label}" (there's no morning cut-off any more).</summary>
+    private static JsonNode? NoMorning(JsonNode? log) => log is JsonArray lines
+        ? new JsonArray(lines.Select(l => (JsonNode?)(l is JsonValue v && v.TryGetValue<string>(out var s)
+            ? JsonValue.Create(System.Text.RegularExpressions.Regex.Replace(s, @" but no morning (.+?) to update \(not raised\)$", " but no $1 that day to update (not raised)"))
+            : l?.DeepClone())).ToArray())
+        : log;
 
     public static (int Compared, List<string> Differences) Misc(JsonObject golden)
     {
@@ -275,14 +323,19 @@ public static class Checks
     }
 
     /// <summary>Deliberate (2.7.0): start_time is optional, so the template comments it out and says what happens
-    /// without it, and names start_choices. Everything else is the Python's template, character for character.</summary>
+    /// without it, and names start_choices. (2.7.1) A line after rename says the approval goes into the block that asked
+    /// for the slot. Everything else is the Python's template, character for character.</summary>
     private static string Template2_7(string python)
     {
         const string start = "start_time = \"08:00\"     # the slot you ask for\n";
         const string confirmation = "confirmation = \"response was submitted|Your response was|Thanks\"\n";
-        if (!python.Contains(start, StringComparison.Ordinal) || !python.Contains(confirmation, StringComparison.Ordinal))
+        const string rename = "rename = \"Travel; EV – {point}, {start}–{end}\"\n";
+        if (!python.Contains(start, StringComparison.Ordinal) || !python.Contains(confirmation, StringComparison.Ordinal)
+            || !python.Contains(rename, StringComparison.Ordinal))
             return python;
         return python
+            .Replace(rename, rename + "# The approval goes into the travel block that asked for the slot, whenever it starts (morning_before is ignored).\n",
+                StringComparison.Ordinal)
             .Replace(start, "# start_time = \"08:00\"   # optional: always ask for this start. Without it, the slot starts when the day's\n"
                             + "#                        # first travel block ends (rounded up to the form's next start time)\n", StringComparison.Ordinal)
             .Replace(confirmation, confirmation

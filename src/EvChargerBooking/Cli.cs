@@ -274,9 +274,12 @@ public static class Cli
                 Print(host.Out, $"Already requested for {Planner.Label(day)}; skipping (--force to request it again).");
                 return 0;
             }
-            // --start, else the fixed start, else (2.7.0) the day's first travel block's end, from the calendar.
+            // --start, else the fixed start, else (2.7.0) the day's first travel block's end, from the calendar; that
+            // block is recorded (2.7.1) for the approval to be written into. Without a calendar read nothing is
+            // recorded, and the approval goes into the day's first travel block.
+            JsonObject? block = null;
             var start = !string.IsNullOrEmpty(args.Start) ? new SlotStart(args.Start, "from --start", false)
-                : Form.FixedStart(settings, Form.Car(settings)) ?? BlockStart(settings, day, host);
+                : Form.FixedStart(settings, Form.Car(settings)) ?? BlockStart(settings, day, host, out block);
             if (start.FromBlock)
                 Print(host.Out, $"{Planner.Label(day)}: starting at {start.Time} ({start.Why}).");
             // Only `book --submit` (and a real run) may click Submit; a preview never reaches the door.
@@ -284,7 +287,7 @@ public static class Cli
                 outcome = host.BookForm(settings, day, SubmitDoor.Refusing, false, args.Headless, start.Time, start.FromBlock);
             else
             {
-                var submitted = Submit(settings, day, start, args.Headless, host);
+                var submitted = Submit(settings, day, start, block, args.Headless, host);
                 if (submitted is null)
                     return 1;
                 outcome = submitted;
@@ -300,20 +303,22 @@ public static class Cli
     /// couldn't be recorded, so nothing was submitted.</summary>
     /// <summary>The start from the day's first travel block (a read-only calendar read), or a FormError saying why
     /// there's none, so `book` asks for --start.</summary>
-    private static SlotStart BlockStart(Settings settings, DateOnly day, CliHost host)
+    private static SlotStart BlockStart(Settings settings, DateOnly day, CliHost host, out JsonObject? block)
     {
         var outlook = new Outlook(settings, host.Graph(settings, null), WriteDoor.Refusing());
-        var blocks = Planner.FirstBlocks(settings, outlook.Events(day, day.AddDays(1)));
+        var events = outlook.Events(day, day.AddDays(1));
+        block = Planner.FirstEntries(settings, events).GetValueOrDefault(day) is { } first ? Planner.BlockRecord(settings, first) : null;
+        var blocks = Planner.FirstBlocks(settings, events);
         var (start, problem) = Planner.StartFor(settings, null, blocks.GetValueOrDefault(day));
         return start ?? throw new FormError($"{Planner.Label(day)}: {problem}. Give a start with --start 08:00, or set [booking] start_time.");
     }
 
-    private static string? Submit(Settings settings, DateOnly day, SlotStart start, bool headless, CliHost host)
+    private static string? Submit(Settings settings, DateOnly day, SlotStart start, JsonObject? block, bool headless, CliHost host)
     {
         JsonNode? before;
         try
         {
-            before = State.RecordSubmission(settings.StateFile, day, start.Time, host.Now(), start.FromBlock ? start.Why : null);
+            before = State.RecordSubmission(settings.StateFile, day, start.Time, host.Now(), start.FromBlock ? start.Why : null, block);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {

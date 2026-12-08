@@ -48,7 +48,9 @@ public sealed class ApprovalSettings
     public List<string> ChargePoints { get; set; } = [];
     public int LookBackDays { get; set; } = 60;
     public string Rename { get; set; } = "Travel; EV – {point}, {start}–{end}";
-    public int MorningBefore { get; set; } = 12;   // the entry to rename starts before this hour
+    /// <summary>Read and ignored (2.7.1): the approval goes into the travel block that caused the booking, whenever it
+    /// starts. Still accepted (and checked as a whole number) so existing settings load.</summary>
+    public int MorningBefore { get; set; } = 12;
     public bool SetLocation { get; set; } = true;
     public bool ChaseNextWorkingDay { get; set; } = true;
 }
@@ -64,7 +66,8 @@ public sealed class Settings
     public const string EnvConfig = "EV_CHARGER_BOOKING_CONFIG";
 
     /// <summary>What `calendar-ev-charger-booking config` writes: the Python version's TEMPLATE, character for character,
-    /// except (2.7.0) start_time, now optional and commented out, and start_choices.</summary>
+    /// except (2.7.0) start_time, now optional and commented out, and start_choices; and (2.7.1) a line saying which block
+    /// the approval goes into.</summary>
     public const string Template = """
         # calendar-ev-charger-booking settings. See the README for what each one does.
 
@@ -124,6 +127,7 @@ public sealed class Settings
         point = 'assigned;\s*(.+?\))'
         # charge_points = ["Charger 1"]   # optional: names to look for if `point` finds nothing
         rename = "Travel; EV – {point}, {start}–{end}"
+        # The approval goes into the travel block that asked for the slot, whenever it starts (morning_before is ignored).
 
         """;
 

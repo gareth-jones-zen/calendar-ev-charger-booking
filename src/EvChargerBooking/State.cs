@@ -51,8 +51,11 @@ public static class State
     /// (to the second, local time). Returns the day's entry as it was (null if it had none), for UndoSubmission. If this
     /// throws, don't submit.
     /// <para>startFrom (2.7.0): why the start is what it is ("from the Travel block ending 11:00"), recorded as
-    /// "start_from" for status; only for a start from a travel block, so a fixed start's record is as it was.</para></summary>
-    public static JsonNode? RecordSubmission(string path, DateOnly day, string start, DateTime now, string? startFrom = null)
+    /// "start_from" for status; only for a start from a travel block, so a fixed start's record is as it was.</para>
+    /// <para>block (2.7.1): the travel block that caused the booking (Planner.BlockRecord: its id, start and end),
+    /// recorded as "block", so the approval is written into that block whenever it starts.</para></summary>
+    public static JsonNode? RecordSubmission(string path, DateOnly day, string start, DateTime now, string? startFrom = null,
+        JsonObject? block = null)
     {
         var state = Load(path);
         var key = PyTime.Iso(day);
@@ -64,6 +67,10 @@ public static class State
             entry["start_from"] = startFrom;
         else
             entry.Remove("start_from");
+        if (block is not null)
+            entry["block"] = block.DeepClone();
+        else
+            entry.Remove("block");
         entry["submitted"] = PyTime.Iso(now, "seconds");
         Save(path, state);
         return before;
