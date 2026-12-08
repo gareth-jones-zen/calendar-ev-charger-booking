@@ -32,7 +32,18 @@ public sealed class MockFormTests : IDisposable
         File.WriteAllText(s.CarFile, """{"car_make": "Mäke", "car_model": "Model 3", "car_registration": "AB12 CDE"}""");
     }
 
-    public void Dispose() => folder.Dispose();
+    /// <summary>After Edge exits, its child processes hold the profile and &lt;guid&gt;.tmp files in TEMP (the run's own
+    /// temp folder) for a moment: wait up to 10 s until both are gone, so the end-of-run guard finds nothing left.</summary>
+    public void Dispose()
+    {
+        folder.Dispose();
+        for (var i = 0; i < 40 && !TestTemp.Keep; i++)
+        {
+            if (TestTemp.Delete(folder.Path) && (!Directory.Exists(TestTemp.Temp) || !Directory.EnumerateFileSystemEntries(TestTemp.Temp).Any()))
+                break;
+            Thread.Sleep(250);
+        }
+    }
 
     private static readonly FormOptions Quick = new()
     {
