@@ -22,14 +22,26 @@ public sealed class Report
     public List<string> Questions { get; } = [];
     public List<(string Date, string Action)> Decisions { get; } = [];
 
+    /// <summary>Days whose request a pause held (Pausing): not submitted, not recorded; booked by the first run after.</summary>
+    public List<string> Held { get; } = [];
+
+    /// <summary>Travel blocks a pause kept from being renamed for their approval: renamed by the first run after.</summary>
+    public int HeldRenames { get; set; }
+
     /// <summary>The report as Python's dict, keys in its order: booked, failed, questions, decisions.</summary>
-    public JsonObject ToJson() => new()
+    public JsonObject ToJson()
     {
-        ["booked"] = Strings(Booked),
-        ["failed"] = Strings(Failed),
-        ["questions"] = Strings(Questions),
-        ["decisions"] = new JsonArray(Decisions.Select(d => (JsonNode)new JsonObject { ["date"] = d.Date, ["action"] = d.Action }).ToArray()),
-    };
+        var json = new JsonObject
+        {
+            ["booked"] = Strings(Booked),
+            ["failed"] = Strings(Failed),
+            ["questions"] = Strings(Questions),
+            ["decisions"] = new JsonArray(Decisions.Select(d => (JsonNode)new JsonObject { ["date"] = d.Date, ["action"] = d.Action }).ToArray()),
+        };
+        if (Held.Count > 0 || HeldRenames > 0)   // only when a pause held something, so the report is otherwise as it was
+            json["held"] = new JsonObject { ["booked"] = Strings(Held), ["renames"] = HeldRenames };
+        return json;
+    }
 
     internal static JsonArray Strings(IEnumerable<string> items) => new(items.Select(i => (JsonNode)JsonValue.Create(i)).ToArray());
 }
@@ -63,7 +75,9 @@ public static class Runner
 
     public static string Summary(int booked, int failed, int questions) => $"{booked} booked, {failed} failed, {questions} question(s)";
 
-    public static string Summary(Report report) => Summary(report.Booked.Count, report.Failed.Count, report.Questions.Count);
+    public static string Summary(Report report) => Summary(report.Booked.Count, report.Failed.Count, report.Questions.Count)
+        + (report.Held.Count + report.HeldRenames == 0 ? ""
+            : $"; paused: would {string.Join(", ", new[] { (report.Held.Count, "book"), (report.HeldRenames, "rename") }.Where(h => h.Item1 > 0).Select(h => $"{h.Item2} {h.Item1}"))}, nothing sent");
 
     /// <summary>Python's type(error).__name__, for "FormError: …" in a failed booking's outcome.</summary>
     public static string PythonType(Exception error) => error switch
@@ -82,7 +96,8 @@ public static class Runner
 
     /// <summary>apply_approvals(): write each approved charge point into the travel block that caused that day's
     /// booking (2.7.1; before, the day's block starting before morning_before), and return the questions.</summary>
-    public static List<string> ApplyApprovals(Settings settings, IOutlook outlook, DateOnly today, bool dryRun, Action<string> log)
+    public static List<string> ApplyApprovals(Settings settings, IOutlook outlook, DateOnly today, bool dryRun, Action<string> log,
+        Pausing? pause = null, Report? report = null)
     {
         var rules = settings.Approvals;
         if (!rules.Enabled)
@@ -138,6 +153,14 @@ public static class Runner
                     continue;
                 }
                 var id = found["id"] ?? throw new PyKeyError("id");
+                // The pause gate: a rename held is left for the first run after the pause, which still finds it needed.
+                if (pause?.Holds(Pausing.Rename) == true)
+                {
+                    log($"{label}: {settings.Label} -> {subject} held while paused (nothing sent)");
+                    if (report is not null)
+                        report.HeldRenames++;
+                    continue;
+                }
                 try
                 {
                     outlook.Rename(Py.Str(id), subject, rules.SetLocation ? reply.Point : null);
@@ -214,8 +237,9 @@ public static class Runner
 
     /// <summary>run(): booker(settings, day) -> outcome text; the form (through the submit door) by default.</summary>
     public static Report Run(Settings settings, IOutlook outlook, DateOnly today, bool dryRun, bool approvalsOnly, Action<string> log,
-        Booker booker, Func<DateTime> now)
+        Booker booker, Func<DateTime> now, Pausing? pause = null)
     {
+        pause = dryRun ? null : pause;
         var report = new Report();
         if (!approvalsOnly)
         {
@@ -230,10 +254,10 @@ public static class Runner
                     log(decision.Text);
                 else
                     Book(settings, decision.Day, decision.Start ?? new SlotStart(Form.StartTime(settings, Car(settings)), "from settings", false),
-                        decision.Block, report, log, booker, now);
+                        decision.Block, report, log, booker, now, pause);
             }
         }
-        report.Questions.AddRange(ApplyApprovals(settings, outlook, today, dryRun, log));
+        report.Questions.AddRange(ApplyApprovals(settings, outlook, today, dryRun, log, pause, report));
         foreach (var question in report.Questions)
             log($"ask: {question}");
         if (!dryRun)
@@ -270,9 +294,18 @@ public static class Runner
         return removed;
     }
 
-    private static void Book(Settings settings, DateOnly day, SlotStart start, JsonObject? block, Report report, Action<string> log, Booker booker, Func<DateTime> now)
+    private static void Book(Settings settings, DateOnly day, SlotStart start, JsonObject? block, Report report, Action<string> log, Booker booker,
+        Func<DateTime> now, Pausing? pause)
     {
         var label = Planner.Label(day);
+        // The pause gate, before anything is recorded: a request held isn't in the state file, so the first run after
+        // the pause books the day if it's still ahead and still asks for one.
+        if (pause?.Holds(Pausing.Submission) == true)
+        {
+            log($"book {label}: held while paused (nothing submitted)");
+            report.Held.Add(PyTime.Iso(day));
+            return;
+        }
         if (start.FromBlock)
             log($"book {label} at {start.Time} ({start.Why})");
         string outcome;
@@ -423,12 +456,14 @@ public static class Runner
     /// <summary>locked_run(): one run at a time per settings file (two at once could request the same day twice), then
     /// the hook and the review queue, unless it's a dry run or approvals only.</summary>
     public static Report LockedRun(Settings settings, IOutlook outlook, Booker booker, Action<string> log, bool dryRun = false,
-        bool hook = false, bool approvalsOnly = false, DateOnly? today = null, Func<DateTime>? now = null, HookRunner? runner = null)
+        bool hook = false, bool approvalsOnly = false, DateOnly? today = null, Func<DateTime>? now = null, HookRunner? runner = null,
+        Pausing? pause = null)
     {
         now ??= () => DateTime.Now;
+        pause ??= Pausing.Open(settings, log, now);
         Report report;
         using (Locks.Exclusive(LockName(settings.Path), 900, $"run for {settings.Path}"))
-            report = Run(settings, outlook, today ?? DateOnly.FromDateTime(now()), dryRun, approvalsOnly, log, booker, now);
+            report = Run(settings, outlook, today ?? DateOnly.FromDateTime(now()), dryRun, approvalsOnly, log, booker, now, pause);
         if (hook && !dryRun && !approvalsOnly)
         {
             if (settings.AfterRun.Count > 0)

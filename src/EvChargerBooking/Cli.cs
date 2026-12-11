@@ -49,7 +49,7 @@ public static class Cli
     public const string Prog = "calendar-ev-charger-booking";
 
     private const string Usage = "usage: calendar-ev-charger-booking [-h] [--version] [--config CONFIG]\n"
-        + "                                   {config,sign-in,book,run,approvals,status,autostart} ...";
+        + "                                   {config,sign-in,book,run,approvals,status,autostart,capabilities} ...";
 
     private const string Help = """
         calendar-ev-charger-booking: book an office EV charging slot when your calendar asks for one.
@@ -64,9 +64,13 @@ public static class Cli
         calendar-ev-charger-booking approvals [--dry-run]   only apply the approval emails to the calendar
         calendar-ev-charger-booking status                  requests from today on, and whether each is approved
         calendar-ev-charger-booking autostart on            run every 15 min in working hours and at logon (off, status)
+        calendar-ev-charger-booking capabilities            what it honours, one per line (pause)
+
+        While right-hand pause is in force (pause_file), a run submits nothing and renames nothing; book --submit goes
+        through a soft pause and is refused (exit 2) by a hard one.
 
         positional arguments:
-          {config,sign-in,book,run,approvals,status,autostart}
+          {config,sign-in,book,run,approvals,status,autostart,capabilities}
             config              create the settings file if missing, and say where it
                                 is
             sign-in             sign in to Microsoft, and to the form in the tool's
@@ -77,6 +81,7 @@ public static class Cli
             approvals           only apply the approval emails to the calendar
             status              requests from today on, and whether each is approved
             autostart           run daily and at logon (Task Scheduler)
+            capabilities        what this version honours (pause)
 
         options:
           -h, --help            show this help message and exit
@@ -85,7 +90,7 @@ public static class Cli
                                 charging\config.toml)
         """;
 
-    private static readonly string[] Commands = ["config", "sign-in", "book", "run", "approvals", "status", "autostart"];
+    private static readonly string[] Commands = ["config", "sign-in", "book", "run", "approvals", "status", "autostart", "capabilities"];
 
     private static readonly Dictionary<string, string> SubUsages = new()
     {
@@ -96,6 +101,7 @@ public static class Cli
         ["approvals"] = "usage: calendar-ev-charger-booking approvals [-h] [--dry-run] [--json]",
         ["status"] = "usage: calendar-ev-charger-booking status [-h]",
         ["autostart"] = "usage: calendar-ev-charger-booking autostart [-h] {on,off,status}",
+        ["capabilities"] = "usage: calendar-ev-charger-booking capabilities [-h]",
     };
 
     private static readonly Dictionary<string, string> SubHelps = new()
@@ -130,6 +136,7 @@ public static class Cli
             """,
         ["status"] = "options:\n  -h, --help  show this help message and exit",
         ["autostart"] = "positional arguments:\n  {on,off,status}\n\noptions:\n  -h, --help       show this help message and exit",
+        ["capabilities"] = "options:\n  -h, --help  show this help message and exit",
     };
 
     /// <summary>Each command's options, in the order argparse registered them (its "could match" lists keep it).</summary>
@@ -142,6 +149,7 @@ public static class Cli
         ["approvals"] = ["--help", "--dry-run", "--json"],
         ["status"] = ["--help"],
         ["autostart"] = ["--help"],
+        ["capabilities"] = ["--help"],
     };
 
     public static string Version =>
@@ -179,6 +187,12 @@ public static class Cli
         }
         if (args.Command == "autostart")
             return AutostartCommand(args, host);
+        if (args.Command == "capabilities")
+        {
+            foreach (var capability in Pausing.Capabilities)
+                Print(host.Out, capability);
+            return 0;
+        }
         try
         {
             var settings = Settings.Load(args.Config, host.Env);
@@ -282,11 +296,26 @@ public static class Cli
                 : Form.FixedStart(settings, Form.Car(settings)) ?? BlockStart(settings, day, host, out block);
             if (start.FromBlock)
                 Print(host.Out, $"{Planner.Label(day)}: starting at {start.Time} ({start.Why}).");
+            var pausing = Pausing.Open(settings, Logger.Create(settings.LogFile, null, clock: host.Now), host.Now);
             // Only `book --submit` (and a real run) may click Submit; a preview never reaches the door.
             if (!args.Submit)
+            {
+                if (pausing.Gate() is { Paused: true } gate)
+                    Print(host.Out, $"{gate.Describe(pausing.Now())}: --submit {(gate.Holds(WinBackground.Actor.Hand) ? "is refused while it lasts" : "still submits it, as you run it by hand")}.");
                 outcome = host.BookForm(settings, day, SubmitDoor.Refusing, false, args.Headless, start.Time, start.FromBlock);
+            }
             else
             {
+                // By hand: a soft pause lets it go (said); a hard one, or a pause file that won't read, refuses it (exit 2).
+                var pass = pausing.ByHand(Pausing.Submission);
+                if (!pass.Go)
+                {
+                    foreach (var line in pass.Lines)
+                        Print(host.Err, line);
+                    return pass.ExitCode;
+                }
+                foreach (var line in pass.Lines)
+                    Print(host.Out, line);
                 var submitted = Submit(settings, day, start, block, args.Headless, host);
                 if (submitted is null)
                     return 1;

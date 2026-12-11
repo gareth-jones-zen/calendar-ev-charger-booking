@@ -306,12 +306,12 @@ public static class Checks
             var error = new StringWriter();
             var code = global::EvChargerBooking.Cli.Run(argv, new CliHost { Out = output, Err = error, Env = Env });
             string Norm(string text) => text.Replace("\r\n", "\n", StringComparison.Ordinal);
-            var expectedErr = ((string)item["err"]!).Replace(GoldenHome + @"\AppData\Roaming", appData, StringComparison.Ordinal);
+            var expectedErr = Cli2_8(((string)item["err"]!).Replace(GoldenHome + @"\AppData\Roaming", appData, StringComparison.Ordinal));
             // --version is the build's (the release's tag), not the Python oracle's.
             var expectedOut = argv is ["--version"]
                 ? (System.Reflection.CustomAttributeExtensions.GetCustomAttribute<System.Reflection.AssemblyInformationalVersionAttribute>(
                     typeof(global::EvChargerBooking.Cli).Assembly)?.InformationalVersion ?? "") + "\n"
-                : (string)item["out"]!;
+                : Cli2_8((string)item["out"]!);
             compared++;
             if (Norm(output.ToString()) != expectedOut || Norm(error.ToString()) != expectedErr || code != (int)item["code"]!)
                 differences.Add("cli " + string.Join(' ', argv));
@@ -321,6 +321,22 @@ public static class Checks
             differences.Add("template");
         return (compared, differences);
     }
+
+    /// <summary>Deliberate (2.8.0): a capabilities command (what this version honours: pause), so the command lists in
+    /// the usage, the help and argparse's "invalid choice" name it, and the help says what a pause does. Everything else
+    /// is the Python's, character for character.</summary>
+    private static string Cli2_8(string python) => python
+        .Replace("{config,sign-in,book,run,approvals,status,autostart}", "{config,sign-in,book,run,approvals,status,autostart,capabilities}",
+            StringComparison.Ordinal)
+        .Replace("'status', 'autostart')", "'status', 'autostart', 'capabilities')", StringComparison.Ordinal)
+        .Replace("run every 15 min in working hours and at logon (off, status)\n",
+            "run every 15 min in working hours and at logon (off, status)\n"
+            + "calendar-ev-charger-booking capabilities            what it honours, one per line (pause)\n\n"
+            + "While right-hand pause is in force (pause_file), a run submits nothing and renames nothing; book --submit goes\n"
+            + "through a soft pause and is refused (exit 2) by a hard one.\n", StringComparison.Ordinal)
+        .Replace("    autostart           run daily and at logon (Task Scheduler)\n",
+            "    autostart           run daily and at logon (Task Scheduler)\n    capabilities        what this version honours (pause)\n",
+            StringComparison.Ordinal);
 
     /// <summary>Deliberate (2.7.0): start_time is optional, so the template comments it out and says what happens
     /// without it, and names start_choices. (2.7.1) A line after rename says the approval goes into the block that asked

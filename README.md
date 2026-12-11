@@ -152,6 +152,7 @@ calendar-ev-charger-booking run [--dry-run] [--hook] [--json]   one run
 calendar-ev-charger-booking approvals [--dry-run]        only apply the approval emails to the calendar
 calendar-ev-charger-booking status                       requests from today on, whether each is approved, and the start rule
 calendar-ev-charger-booking autostart on|off|status      the scheduled task
+calendar-ev-charger-booking capabilities                 what it honours, one per line (pause)
 ```
 
 `--config <file>` picks a settings file; otherwise `EV_CHARGER_BOOKING_CONFIG`, then `%APPDATA%\calendar-ev-charger-booking\config.toml`. `book --submit` won't request a day twice unless you add `--force`; use it for a one-off day, or to book a day the run asked you about. `book` waits for a run in progress (the same lock), so the two can't request the same day at once.
@@ -196,6 +197,32 @@ tool's settings: `base = "base-config.toml"` (relative to the settings file).
 
 The loader is background-tools-lib's `PyCompat.BaseSettings`.
 
+## Pause
+
+**Every write in your name goes through the pause gate first** (background-tools-lib's
+[WriteDoor](https://github.com/gareth-jones-zen/background-tools-lib#writedoor-v01-11-dec-2026)): each form submission
+and each travel block renamed for an approval. So `right-hand pause` stops it without touching the scheduled task. It
+reads `pause_file` (top level, usually from the base file: by convention `pause_file = "%EA_LOCAL%/pause.json"`) afresh
+before each one. Without `pause_file` it's never paused.
+
+| Write | Who | Soft pause (`all` or `calendar-ev-charger-booking`) | Hard pause, or a pause file that won't read |
+|---|---|---|---|
+| A request submitted by `run` | `auto` | Held: not submitted, not recorded | Held |
+| A travel block renamed by `run` or `approvals` | `auto` | Held: not renamed | Held |
+| `book <date> --submit` | `hand` | Goes, with one line saying so | Refused, exit 2, nothing recorded or submitted |
+| `run --dry-run`, `approvals --dry-run`, `book` without `--submit` | | Send nothing, so never asked; the `book` preview says what the pause means for `--submit` | The same |
+
+- **Re-derived, not replayed.** A request held isn't in the state file, so the first run after the pause books each day
+  still ahead that asks for one; a day gone by never is. A rename held is made by the first run after the pause that
+  still finds the block needing it (the approval is already recorded).
+- **What a held run says:** the log has the door's line for each (`charger request: held, nothing sent (paused (all)
+  since ...; by auto)`, `travel block rename: ...`) and `book Mon 16 Nov: held while paused (nothing submitted)`; the
+  done line ends `paused: would book 1, rename 1, nothing sent`; `--json` adds `"held": {"booked": [...], "renames": 1}`.
+  No question and no review item: nothing is lost.
+- **No outbound guard**: the form takes a date, a start time and your car (the outbound-guard design gives this tool
+  none).
+- **`calendar-ev-charger-booking capabilities`** prints `pause`, one capability a line, for right-hand's `pause status`.
+
 ## Settings
 
 ```toml
@@ -206,6 +233,7 @@ tenant = "organizations"                # optional: your tenant id pins sign-in 
 msal_cache = "..."                      # optional: share another tool's Microsoft sign-in
 timezone = "GMT Standard Time"          # Windows name of your time zone, for calendar times (or time_zone)
 state_file = "..."                      # optional: what's been requested (default under %LOCALAPPDATA%\calendar-ev-charger-booking)
+pause_file = "..."                      # optional: right-hand's pause file, read before every submission and rename (usually from the base); none: never paused
 log_file = "..."                        # optional
 car_file = "..."                        # optional: your car's details in a file of their own (or [car])
 edge_profile = "..."                    # optional: the tool's Edge profile

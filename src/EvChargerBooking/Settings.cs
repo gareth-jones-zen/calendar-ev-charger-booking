@@ -199,6 +199,10 @@ public sealed class Settings
     /// <summary>[review], or null: no review queue. Each run's questions go there, as after_run would pass them on.</summary>
     public ReviewSettings? Review { get; set; }
 
+    /// <summary>The pause file (pause_file, usually from the base, by convention %EA_LOCAL%\pause.json): read before
+    /// every submission and rename (<see cref="Pausing"/>). Null: never paused.</summary>
+    public string? PauseFile { get; set; }
+
     public static string? Environment(string name) =>
         string.IsNullOrEmpty(name) || name.Contains('\0') ? null : System.Environment.GetEnvironmentVariable(name);
 
@@ -265,7 +269,7 @@ public sealed class Settings
     [
         "login_hint", "tenant", "msal_cache", "timezone", "time_zone", "state_file", "log_file", "car_file", "edge_profile",
         "screenshots", "keep_screenshots_days", "daily_at", "every_minutes", "hours", "weekdays", "after_run", "booking", "trigger", "form", "approvals",
-        "review", "car", Settling.SettingName,
+        "review", "car", Settling.SettingName, Pause.SettingName,
     ];
 
     /// <summary>parse(raw, path): every check and message as the Python's.</summary>
@@ -289,6 +293,7 @@ public sealed class Settings
             MsalCache = Path("msal_cache"),
             StateFile = Path("state_file") ?? Local("state.json"),
             LogFile = Path("log_file") ?? Local("calendar-ev-charger-booking.log"),
+            PauseFile = Path("pause_file"),
             CarFile = Path("car_file") ?? Local("car.json"),
             EdgeProfile = Path("edge_profile") ?? Local("edge-profile"),
             Screenshots = Path("screenshots") ?? Local("screenshots"),
